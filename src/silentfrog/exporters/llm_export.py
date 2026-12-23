@@ -39,6 +39,7 @@ from typing import Any
 from ..audit_issues import IssueSeverity, issues_for_payload, issues_for_results
 from ..content_quality import build_content_quality_rows
 from ..hints import build_hints
+from ..hreflang_validator import HREFLANG_HEADERS
 from ..image_diagnostics import ALT_COL, SIZE_COL, SRC_COL
 from ..indexability import build_indexability_rows
 
@@ -581,8 +582,7 @@ def _social_lines(social: Any) -> list[str]:
 
 def _section_international_structured(payload: Any) -> list[str]:
     lines = ["## 7. International & structured data", ""]
-    hreflang_headers = ["Lang", "Target URL", "Status", "Lang OK", "Returns"]
-    lines.extend(_titled_table("Hreflang", hreflang_headers, payload.hreflang, "- None found."))
+    lines.extend(_titled_table("Hreflang", HREFLANG_HEADERS, payload.hreflang, "- None found."))
     lines.extend(_schema_lines(payload.schema))
     lines.extend(_rich_results_lines(payload.rich_results))
     lines.extend(_social_lines(payload.social))

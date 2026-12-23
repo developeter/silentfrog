@@ -17,12 +17,14 @@ Pure and typed; never raises — ragged or malformed rows degrade to empty.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from .crawl_types import AiVisibilityCheck
+from .hreflang_codes import X_DEFAULT
 
-_X_DEFAULT = "x-default"
+HREFLANG_HEADERS = ["Lang", "Target URL", "Status", "Valid code", "This page"]
 
 
 def _cell(cells: list[str], index: int) -> str:
@@ -93,38 +95,19 @@ def _distinct_langs(entries: list[HreflangEntry]) -> tuple[str, ...]:
 
 
 def _non_default_langs(langs: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(lang for lang in langs if lang != _X_DEFAULT)
-
-
-def _has_duplicate_langs(entries: list[HreflangEntry]) -> bool:
-    langs = [entry.lang for entry in entries if entry.lang]
-    return len(langs) != len(set(langs))
-
-
-def _has_malformed_lang(entries: list[HreflangEntry]) -> bool:
-    return any(entry.lang and not entry.valid_format for entry in entries)
-
-
-def _self_set_hard_defect(entries: list[HreflangEntry]) -> bool:
-    # A hard, warning-worthy defect: duplicate lang codes or a malformed code.
-    # Missing self-reference is NOT a hard defect — it degrades to info.
-    return _has_duplicate_langs(entries) or _has_malformed_lang(entries)
-
-
-def _self_set_consistent(entries: list[HreflangEntry], self_referenced: bool) -> bool:
-    # A page's own hreflang set is "good" when it self-references and carries
-    # no hard defect; otherwise the caller decides info (indeterminate) vs
-    # warning (hard defect).
-    return self_referenced and not _self_set_hard_defect(entries)
+    return tuple(lang for lang in langs if lang != X_DEFAULT)
 
 
 def _hard_defect_note(entries: list[HreflangEntry]) -> str:
-    notes = {
-        "duplicate language codes": _has_duplicate_langs(entries),
-        "malformed language code": _has_malformed_lang(entries),
+    """Name the codes that break the set. A missing self-reference is not one of
+    these: it degrades to info."""
+    counts = Counter(entry.lang for entry in entries if entry.lang)
+    unsupported = dict.fromkeys(entry.lang for entry in entries if entry.lang and not entry.valid_format)
+    codes_by_defect = {
+        "declared for more than one URL": [lang for lang, count in counts.items() if count > 1],
+        "not supported by Google": list(unsupported),
     }
-    found = [label for label, present in notes.items() if present]
-    return f"Self-set defect: {', '.join(found)}" if found else ""
+    return "; ".join(f"{defect}: {', '.join(codes)}" for defect, codes in codes_by_defect.items() if codes)
 
 
 def _cluster_diff(
@@ -190,20 +173,19 @@ def _assemble_validation(
     self_referenced: bool,
     cluster: Mapping[str, list[list[str]]] | None,
 ) -> HreflangValidation:
-    self_ok = _self_set_consistent(entries, self_referenced)
     if cluster is None:
-        # The note doubles as the warning trigger: a hard defect (dup/malformed
-        # lang) sets it so the cluster check warns; a merely unconfirmed set
-        # leaves it empty and degrades to info.
-        defect_note = _hard_defect_note(entries)
-        return_complete, missing, consistent, note = self_referenced, (), self_ok, defect_note
+        # The note doubles as the warning trigger: a hard defect (repeated or
+        # unsupported code) sets it so the cluster check warns; a merely
+        # unconfirmed set leaves it empty and degrades to info.
+        note = _hard_defect_note(entries)
+        return_complete, missing, consistent = self_referenced, (), self_referenced and not note
     else:
         consistent, missing, note = _cluster_diff(page_url, entries, cluster)
         return_complete = consistent
     return HreflangValidation(
         entry_count=len(entries),
         distinct_langs=distinct,
-        has_x_default=_X_DEFAULT in distinct,
+        has_x_default=X_DEFAULT in distinct,
         multiple_languages=multiple,
         self_referenced=self_referenced,
         return_tag_complete=return_complete,
@@ -227,8 +209,8 @@ _HREFLANG_MESSAGES = {
     ),
     "hreflang_cluster_consistent": (
         "The hreflang cluster is internally consistent",
-        "Keep the hreflang set free of duplicate language codes and malformed values, "
-        "and ensure alternates point at each other symmetrically.",
+        "Declare each code once, as an ISO 639-1 language with an optional ISO 3166-1 region "
+        "(en-GB, not en-UK), and make alternates point at each other.",
     ),
 }
 

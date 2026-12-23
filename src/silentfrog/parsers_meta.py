@@ -11,10 +11,11 @@ import bs4
 from aiohttp import ClientTimeout  # type: ignore[import]  # aiohttp stubs missing
 from bs4 import BeautifulSoup
 
-from .crawl_http import _base_headers, _probe_following_redirects
+from .crawl_http import _base_headers, _probe_following_redirects, affordable_probes
 from .crawl_options import CrawlOptions
-from .crawler_utils import _attr, normalize_text, safe_attr
+from .crawler_utils import _attr, document_base, normalize_text, resolve_url, safe_attr
 from .heading_outline import HEADING_TAGS, heading_text
+from .hreflang_codes import is_supported_hreflang
 from .image_diagnostics import INFERRED_SIZES_PREFIX, format_hint_for_mime, responsive_label
 from .page_decoding import header_value
 from .robots_simulator import RobotsRules
@@ -697,9 +698,6 @@ async def _check_canonical(
     return canonical_url, is_self, has_multiple, status
 
 
-_HREFLANG_RE = re.compile(r"^[a-z]{2,3}(-[A-Z]{2})?$")
-
-
 async def _extract_hreflang(
     page_url: str,
     soup: BeautifulSoup,
@@ -711,37 +709,40 @@ async def _extract_hreflang(
 ) -> list[list[str]]:
     # hreflang tags are parsed locally in every profile (H4); ``probe`` gates the
     # per-alternate HTTP status check (parse-only profiles report status "-").
-    rows: list[list[str]] = []
-    rels: dict[str, str] = {}
+    alternates: list[tuple[str, str]] = []
+    base = document_base(page_url, soup)
     for tag in soup.find_all("link", rel="alternate", hreflang=True, href=True):
         lang_val = _attr(tag, "hreflang").strip()
         href_val = _attr(tag, "href").strip()
         if not lang_val or not href_val:
             continue
-        rels[lang_val.lower()] = urljoin(page_url, href_val)
+        alternates.append((lang_val, resolve_url(base, href_val)))
+    alternates = list(dict.fromkeys(alternates))
 
+    statuses: dict[str, str] = {}
     if probe:
-        rows = await _probe_hreflang_rows(rels, timeout, crawl_options, origin)
-    else:
-        rows = [[lang, href, "-", "Yes" if _HREFLANG_RE.match(lang) else "No", ""] for lang, href in rels.items()]
+        statuses = await _probe_hreflang_statuses({href for _, href in alternates}, timeout, crawl_options, origin)
+    return [
+        [
+            lang,
+            href,
+            statuses.get(href, "-"),
+            "Yes" if is_supported_hreflang(lang) else "No",
+            "Yes" if href.rstrip("/") == page_url.rstrip("/") else "No",
+        ]
+        for lang, href in alternates
+    ]
 
-    for row in rows:
-        lang, href = row[0], row[1]
-        row[4] = "Yes" if rels.get(lang) == href else "No"
 
-    return rows
-
-
-async def _probe_hreflang_rows(
-    rels: dict[str, str], timeout: int, crawl_options: CrawlOptions | None, origin: str = ""
-) -> list[list[str]]:
-    rows: list[list[str]] = []
+async def _probe_hreflang_statuses(
+    hrefs: set[str], timeout: int, crawl_options: CrawlOptions | None, origin: str
+) -> dict[str, str]:
     options = crawl_options or CrawlOptions.default()
+    targets = affordable_probes(sorted(hrefs), options, origin=origin)
     async with open_crawl_session(headers=_base_headers(options)) as sess:
-        for lang, href in rels.items():
-            response = await _probe_following_redirects(sess, href, timeout, options, origin=origin)
-            rows.append([lang, href, str(response.status), "Yes" if _HREFLANG_RE.match(lang) else "No", ""])
-    return rows
+        probes = (_probe_following_redirects(sess, href, timeout, options, origin=origin) for href in targets)
+        responses = await asyncio.gather(*probes)
+    return {href: str(response.status) for href, response in zip(targets, responses, strict=True)}
 
 
 @dataclass(frozen=True, slots=True)

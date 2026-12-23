@@ -21,6 +21,7 @@ from .crawl_types import (
     SocialPayload,
     StructuredDataPayload,
 )
+from .hreflang_validator import HREFLANG_HEADERS
 from .image_diagnostics import DIAGNOSTIC_COL, merge_image_row, normalize_image_rows
 from .indexability import build_indexability_rows
 from .models import (
@@ -421,8 +422,7 @@ class RobotsTab(TableTab):
 
 class HreflangTab(TableTab):
     def update(self, rows: list[list[str]]) -> None:
-        headers = ["Lang", "Target URL", "Status", "Lang-OK?", "Return?"]
-        self.set_model(HreflangModel(headers, rows))
+        self.set_model(HreflangModel(HREFLANG_HEADERS, rows))
         _set_header_modes(_header(self.view), (1, QtWidgets.QHeaderView.Stretch))
 
 

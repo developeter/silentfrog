@@ -11,6 +11,7 @@ import xlsxwriter
 
 from ..content_quality import build_content_quality_rows
 from ..crawl_types import AiVisibilityPayload, CrawlPayload, PerformanceMetrics
+from ..hreflang_validator import HREFLANG_HEADERS
 from ..image_diagnostics import (
     ALT_COL,
     CACHE_COL,
@@ -866,7 +867,7 @@ def _write_hreflang_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payl
         if col_idx == 2:
             code = _parse_int(payload.hreflang[row_idx][2])
             if code is None:
-                return formats.bad
+                return None
             if 200 <= code < 300:
                 return formats.good
             if 300 <= code < 400:
@@ -874,11 +875,9 @@ def _write_hreflang_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payl
             return formats.bad
         if col_idx == 3:
             return formats.good if str(payload.hreflang[row_idx][3]).strip().lower().startswith("y") else formats.bad
-        if col_idx == 4:
-            return formats.good if str(payload.hreflang[row_idx][4]).strip().lower().startswith("y") else formats.warn
         return None
 
-    _write_sheet(workbook, "Hreflang", ["Lang", "Target URL", "Status", "Lang-OK?", "Return?"], rows, _formatter)
+    _write_sheet(workbook, "Hreflang", HREFLANG_HEADERS, rows, _formatter)
 
 
 def _write_ai_crawl_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payload: CrawlPayload) -> None:

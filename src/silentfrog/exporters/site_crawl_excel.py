@@ -11,6 +11,7 @@ import xlsxwriter
 from ..content_quality import build_content_quality_rows
 from ..crawl_run_repository import stream_report_results
 from ..crawl_types import CrawlPayload
+from ..hreflang_validator import HREFLANG_HEADERS
 from ..image_diagnostics import IMAGE_HEADERS, normalize_image_rows
 from ..indexability import build_indexability_rows
 from ..site_crawl_types import SITE_CRAWL_HEADERS, SiteCrawlReport, SiteCrawlResult
@@ -424,7 +425,7 @@ def _robots_rows(url: str, payload: CrawlPayload) -> list[list[str]]:
 
 
 def _hreflang_headers() -> list[str]:
-    return ["Page URL", "Lang", "Target URL", "Status", "Lang-OK?", "Return?"]
+    return ["Page URL", *HREFLANG_HEADERS]
 
 
 def _hreflang_detail_rows(rows: _PayloadRows) -> list[list[object]]:
