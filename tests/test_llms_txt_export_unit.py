@@ -77,11 +77,11 @@ def test_build_llms_txt_groups_and_orders_sections_by_page_count() -> None:
 def test_build_llms_txt_home_page_lands_in_home_section() -> None:
     results = [
         _result("https://example.com/", title="Homepage"),
-        _result("https://example.com/about", title="About"),
+        _result("https://example.com/about", title="About", description="Who we are."),
     ]
     doc = build_llms_txt(_report(results), results)
     assert "## Home" in doc
-    assert "- Homepage: https://example.com/" in doc
+    assert "- [Homepage](https://example.com/): Useful description text." in doc
 
 
 def test_build_llms_txt_caps_sections_at_twelve() -> None:
@@ -183,7 +183,7 @@ def test_build_llms_txt_sanitizes_hostile_title_with_newline_and_hash() -> None:
     # forge a second heading line at column 0.
     heading_lines = [line for line in doc.splitlines() if line.startswith("# ")]
     assert heading_lines == ["# example.com"]
-    assert "- Evil # Injected Heading: https://example.com/evil" in doc
+    assert "- [Evil # Injected Heading](https://example.com/evil)" in doc
 
 
 def test_build_llms_txt_hostile_description_does_not_break_blockquote_structure() -> None:
@@ -336,3 +336,41 @@ async def test_crawl_cmd_out_llms_txt_writes_file(tmp_path, monkeypatch) -> None
     assert exit_code == 0
     assert out.exists()
     assert out.read_text(encoding="utf-8").startswith("# ")
+
+
+def test_build_llms_txt_brackets_in_title_or_url_do_not_break_the_link() -> None:
+    results = [_result("https://example.com/wiki/Frog_(animal)", title="Frogs [2026]", description="")]
+    doc = build_llms_txt(_report(results), results)
+    assert "- [Frogs (2026)](https://example.com/wiki/Frog_%28animal%29)\n" in doc
+
+
+def test_build_llms_txt_leaves_out_what_every_page_repeats() -> None:
+    results = [
+        _result("https://example.com/", title="Welcome", description="The home of Example."),
+        _result("https://example.com/a", title="Alpha - beta | Example", description="The home of Example."),
+        _result("https://example.com/b", title="Bravo | Example", description="All about Bravo."),
+        _result("https://example.com/c", title="Charlie | Example", description="The home of Example."),
+    ]
+    doc = build_llms_txt(_report(results), results)
+    assert "- [Alpha - beta](https://example.com/a)\n" in doc
+    assert "- [Bravo](https://example.com/b): All about Bravo.\n" in doc
+    assert "> The home of Example." in doc
+
+
+def test_build_llms_txt_drops_a_site_name_repeated_before_every_title() -> None:
+    titles = ("Debian -- News -- Debian 13 released", "Debian -- Philosophy", "Debian -- Security")
+    results = [_result(f"https://example.com/{index}", title=title) for index, title in enumerate(titles)]
+    doc = build_llms_txt(_report(results), results)
+    assert all(f"[{label}]" in doc for label in ("News -- Debian 13 released", "Philosophy", "Security"))
+
+
+def test_build_llms_txt_lists_a_paginated_page_once() -> None:
+    results = [_result(f"https://example.com/blog/{page}", title="The blog") for page in ("", "2", "3")]
+    assert build_llms_txt(_report(results), results).count("[The blog]") == 1
+
+
+def test_build_llms_txt_keeps_title_endings_that_differ() -> None:
+    titles = ("Chairs - Wood", "Tables - Steel", "Lamps - Glass")
+    results = [_result(f"https://example.com/{index}", title=title) for index, title in enumerate(titles)]
+    doc = build_llms_txt(_report(results), results)
+    assert all(f"[{title}]" in doc for title in titles)

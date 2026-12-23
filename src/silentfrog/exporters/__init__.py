@@ -8,6 +8,7 @@ from .llm_export import (
 )
 from .llms_txt import build_llms_txt, export_llms_txt
 from .site_crawl_excel import export_site_crawl_report
+from .sitemap_xml import export_sitemap_xml
 
 __all__ = [
     "LlmExport",
@@ -18,5 +19,6 @@ __all__ = [
     "export_page_for_llm",
     "export_site_crawl_html",
     "export_site_crawl_report",
+    "export_sitemap_xml",
     "write_llm_export",
 ]

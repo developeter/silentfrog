@@ -17,6 +17,7 @@ Subcommands:
     silentfrog-cli crawl <base_url> [--sitemap URL] [--url-list FILE]
                          [--limit N] [--timeout N] [--digest]
                          [--out-report report.html] [--out-llms-txt llms.txt]
+                        [--out-sitemap sitemap.xml]
     silentfrog-cli review <url> [--prompt "..."] [--out findings.json]
                           [--provider {gemini,openai,anthropic,ollama}]
                           [--model NAME]
@@ -174,6 +175,12 @@ def _add_crawl_parser(subparsers: Any) -> None:
         type=Path,
         default=None,
         help="Also write a proposed llms.txt (v3 G10) to this path.",
+    )
+    crawl.add_argument(
+        "--out-sitemap",
+        type=Path,
+        default=None,
+        help="Also write an XML sitemap of the indexable pages found to this path.",
     )
     crawl.add_argument(
         "--allow-private-network",
@@ -391,6 +398,8 @@ async def _crawl_cmd(
         _write_html_report(report, args.out_report)
     if args.out_llms_txt is not None:
         _write_llms_txt(report, args.out_llms_txt)
+    if args.out_sitemap is not None:
+        _write_sitemap(report, args.out_sitemap)
     if args.digest:
         await _deliver_digest(digest, deliver_fn)
     if report.warning:
@@ -433,6 +442,16 @@ def _write_llms_txt(report: Any, out_path: Path) -> None:
 
     export_llms_txt(report, out_path)
     print(f"[crawl] wrote {out_path}")
+
+
+def _write_sitemap(report: Any, out_path: Path) -> None:
+    from .exporters import export_sitemap_xml
+
+    written = export_sitemap_xml(report, out_path)
+    if not written:
+        print("[crawl] no sitemap written: no indexable page found", file=sys.stderr)
+    for path in written:
+        print(f"[crawl] wrote {path}")
 
 
 async def _deliver_digest(
