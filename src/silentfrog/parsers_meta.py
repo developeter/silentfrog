@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from .crawl_http import _base_headers, _probe_following_redirects
 from .crawl_options import CrawlOptions
 from .crawler_utils import _attr, normalize_text, safe_attr
+from .heading_outline import HEADING_TAGS, heading_text
 from .image_diagnostics import INFERRED_SIZES_PREFIX, format_hint_for_mime, responsive_label
 from .page_decoding import header_value
 from .robots_simulator import RobotsRules
@@ -301,10 +302,8 @@ def _extract_meta(soup: BeautifulSoup) -> list[list[str]]:
 
 def _extract_headers(soup: BeautifulSoup) -> list[list[str]]:
     out: list[list[str]] = []
-    for level in range(1, 7):
-        for tag in soup.find_all(f"h{level}"):
-            text = " ".join(tag.stripped_strings)
-            out.append([f"h{level}", text])
+    for tag in soup.find_all(HEADING_TAGS):
+        out.append([tag.name, heading_text(tag)])
     return out
 
 

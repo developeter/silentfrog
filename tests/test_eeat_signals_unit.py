@@ -76,8 +76,9 @@ def test_build_eeat_checks_full_page_is_good() -> None:
     assert statuses["eeat_author_bio"] == "good"
 
 
-def test_build_eeat_checks_anonymous_page_warns_on_eeat_but_info_on_citations() -> None:
-    payload = extract_eeat_signals(_soup("eeat_no_byline.html"), _schema("eeat_no_byline.html"), PAGE_URL)
+def test_build_eeat_checks_anonymous_article_warns_on_eeat_but_info_on_citations() -> None:
+    schema = {"blocks": [{"@type": "Article"}]}
+    payload = extract_eeat_signals(_soup("eeat_no_byline.html"), schema, PAGE_URL)
     statuses = _checks(payload, days=365)
     assert statuses["eeat_author_byline"] == "warning"
     assert statuses["eeat_publish_date"] == "warning"

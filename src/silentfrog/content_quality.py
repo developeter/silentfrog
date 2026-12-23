@@ -4,9 +4,12 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from .crawl_types import ContentQuality
+from .crawler_utils import normalize_text
+from .heading_outline import heading_text
+from .wording import count_words, wording_overlap
 
 _WORD_RE = re.compile(r"[^\W\d_]+(?:['\u2019-][^\W\d_]+)*", re.UNICODE)
 _SPACE_RE = re.compile(r"\s+")
@@ -83,14 +86,6 @@ def _normalize_text(text: str) -> str:
     return _SPACE_RE.sub(" ", text).strip().casefold()
 
 
-def _word_count(text: str) -> int:
-    return len(_WORD_RE.findall(text or ""))
-
-
-def _word_set(text: str) -> set[str]:
-    return {token.casefold() for token in _WORD_RE.findall(text or "")}
-
-
 def _language_label(raw: str) -> str:
     code = raw.strip().replace("_", "-")
     if not code:
@@ -107,11 +102,7 @@ def _title_h1_alignment(title: str, h1: str) -> str:
         return "Missing"
     if normalized_title == normalized_h1:
         return "Exact match"
-    title_words = _word_set(normalized_title)
-    h1_words = _word_set(normalized_h1)
-    smallest = min(len(title_words), len(h1_words)) or 1
-    overlap = len(title_words & h1_words) / smallest
-    return "Aligned" if overlap >= 0.6 else "Different"
+    return "Aligned" if wording_overlap(title, h1) >= 0.6 else "Different"
 
 
 def _thin_content_risk(word_count: int) -> str:
@@ -122,10 +113,25 @@ def _thin_content_risk(word_count: int) -> str:
     return "Low"
 
 
-def _intro_paragraph(paragraph_word_counts: list[int]) -> str:
-    if not paragraph_word_counts:
-        return "Weak or missing"
-    return "Present" if paragraph_word_counts[0] >= 8 else "Weak or missing"
+# A byline, date or notice often comes before the real opening paragraph.
+_INTRO_PARAGRAPHS = 3
+_INTRO_MIN_WORDS = 8
+
+
+def _intro_paragraph(opening_word_counts: list[int]) -> str:
+    has_intro = any(count >= _INTRO_MIN_WORDS for count in opening_word_counts[:_INTRO_PARAGRAPHS])
+    return "Present" if has_intro else "Weak or missing"
+
+
+def _paragraph_word_counts(container: Tag) -> list[int]:
+    counts = (count_words(_displayed_text(paragraph)) for paragraph in container.find_all("p"))
+    return [count for count in counts if count > 0]
+
+
+def _opening_word_counts(soup: BeautifulSoup, all_counts: list[int]) -> list[int]:
+    """Paragraphs of the main content: menus and banners before it are not the intro."""
+    main = soup.select_one("main, [role=main]")
+    return (_paragraph_word_counts(main) if main else []) or all_counts
 
 
 def _heading_structure(h1_count: int, h2_h6_count: int, word_count: int) -> str:
@@ -160,7 +166,7 @@ def _verdict(
         language == "Not declared",
         title_h1_alignment == "Different",
         intro_paragraph != "Present",
-        heading_structure != "Good",
+        heading_structure not in {"Good", "Multiple H1s"},
     )
     if any(critical_signals):
         return "Weak"
@@ -203,11 +209,13 @@ _DOUBLED_PUNCT_RES = tuple(_doubled_punct_pattern(char) for char in "!?,.")
 # skipped wholesale in detect_text_glitches rather than special-cased here —
 # a per-punctuation exception list would still misfire on French quotation
 # guillemets ("« like this »").
-_SPACE_BEFORE_PUNCT_RE = re.compile(r" (?=[,.!?;:])(?!\.\.\.)")
+# The mark must end the word: " .NET", " .5" and " :)" are written on purpose.
+_SPACE_BEFORE_PUNCT_RE = re.compile(r" (?=[,.!?;:]+(?:\s|$))(?!\.\.\.)")
 
 
 def _duplicate_words_in_paragraph(paragraph: str) -> list[tuple[int, int]]:
-    """Consecutive case-insensitive duplicate tokens, len >= 2. Single-letter
+    """Case-insensitive duplicate tokens with only a space between them
+    ("win, win" is phrasing, not a slip), len >= 2. Single-letter
     tokens ("a a", "I I") are excluded to dodge initials/artifacts, but a
     generic rule still can't tell a legitimate doubled word (an interjection
     like "ha ha") from a genuine typo — that remains an accepted
@@ -216,7 +224,9 @@ def _duplicate_words_in_paragraph(paragraph: str) -> list[tuple[int, int]]:
     return [
         (prev.start(), curr.end())
         for prev, curr in zip(tokens, tokens[1:], strict=False)
-        if len(prev.group()) >= 2 and prev.group().casefold() == curr.group().casefold()
+        if len(prev.group()) >= 2
+        and prev.group().casefold() == curr.group().casefold()
+        and paragraph[prev.end() : curr.start()].isspace()
     ]
 
 
@@ -258,7 +268,7 @@ def detect_text_glitches(paragraph_texts: Sequence[str], language_code: str = ""
     """
     if language_code.strip().lower().startswith("fr"):
         return {}
-    if sum(_word_count(text) for text in paragraph_texts) < _TEXT_GLITCH_MIN_WORDS:
+    if sum(count_words(text) for text in paragraph_texts) < _TEXT_GLITCH_MIN_WORDS:
         return {}
     counts = {key: 0 for key, _label, _finder in _GLITCH_KINDS}
     samples: list[str] = []
@@ -270,19 +280,32 @@ def detect_text_glitches(paragraph_texts: Sequence[str], language_code: str = ""
     return {**counts, "total": sum(counts.values()), "samples": samples}
 
 
+def _displayed_text(block: Tag) -> str:
+    """Text with the spacing a reader sees: ``<b>Hi</b>, Ann`` is "Hi, Ann".
+
+    ``get_text(" ")`` would put a space at every tag boundary.
+    """
+    pieces = (
+        " " if isinstance(node, Tag) else str(node)
+        for node in block.descendants
+        if type(node) is NavigableString or (isinstance(node, Tag) and node.name == "br")
+    )
+    return normalize_text("".join(pieces))
+
+
 def extract_content_quality(soup: BeautifulSoup) -> dict[str, object]:
     html_tag = soup.find("html")
     body = soup.body or soup
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     description_tag = soup.find("meta", attrs={"name": re.compile(r"^description$", re.IGNORECASE)})
     description = description_tag.get("content", "").strip() if description_tag else ""
-    paragraphs = [paragraph.get_text(" ", strip=True) for paragraph in body.find_all("p")]
-    paragraph_word_counts = [count for count in map(_word_count, paragraphs) if count > 0]
+    paragraphs = [_displayed_text(paragraph) for paragraph in body.find_all("p")]
+    paragraph_word_counts = [count for count in map(count_words, paragraphs) if count > 0]
     h1_tags = body.find_all(re.compile(r"^h1$", re.IGNORECASE))
     h2_h6_tags = body.find_all(re.compile(r"^h[2-6]$", re.IGNORECASE))
-    first_h1 = h1_tags[0].get_text(" ", strip=True) if h1_tags else ""
+    first_h1 = heading_text(h1_tags[0]) if h1_tags else ""
     body_text = body.get_text(" ", strip=True)
-    word_count = _word_count(body_text)
+    word_count = count_words(body_text)
     average_words = round(sum(paragraph_word_counts) / len(paragraph_word_counts), 1) if paragraph_word_counts else 0.0
     raw_lang = html_tag.get("lang", "") if html_tag else ""
     quality = ContentQuality(
@@ -296,7 +319,7 @@ def extract_content_quality(soup: BeautifulSoup) -> dict[str, object]:
         h1_count=len(h1_tags),
         h2_h6_count=len(h2_h6_tags),
         title_h1_alignment=_title_h1_alignment(title, first_h1),
-        intro_paragraph=_intro_paragraph(paragraph_word_counts),
+        intro_paragraph=_intro_paragraph(_opening_word_counts(soup, paragraph_word_counts)),
         thin_content_risk=_thin_content_risk(word_count),
         heading_structure=_heading_structure(len(h1_tags), len(h2_h6_tags), word_count),
         verdict="",

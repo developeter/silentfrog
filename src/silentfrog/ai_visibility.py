@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -43,6 +42,7 @@ from .render_diff import RenderDiff, build_render_diff_check
 from .research_evidence import attach_evidence
 from .seo_basics import SeoBasicsPayload, build_seo_basics_checks
 from .structure_signals import StructurePayload, build_structure_checks
+from .wording import wording_overlap
 
 AI_VISIBILITY_AREAS = (
     "Access",
@@ -79,7 +79,6 @@ _STATUS_ALIASES = {
 _VERDICT_STRONG = "Strong"
 _VERDICT_NEEDS_WORK = "Needs work"
 _VERDICT_WEAK = "Weak"
-_WORD_RE = re.compile(r"[^\W\d_]+(?:['\u2019-][^\W\d_]+)*", re.UNICODE)
 _SOCIAL_TITLE_SIMILARITY = 0.6
 _ENTITY_SCHEMA_TYPES = {"organization", "localbusiness", "product", "article", "person", "service"}
 _RICH_SCHEMA_TYPES = {
@@ -620,17 +619,6 @@ def build_ai_visibility_summary(
     )
 
 
-def _token_set(value: str) -> set[str]:
-    return {token.casefold() for token in _WORD_RE.findall(value or "")}
-
-
-def _overlap_ratio(left: str, right: str) -> float:
-    left_tokens = _token_set(left)
-    right_tokens = _token_set(right)
-    smallest = min(len(left_tokens), len(right_tokens)) or 0
-    return len(left_tokens & right_tokens) / smallest if smallest else 0.0
-
-
 def _payload_mapping(value: CrawlPayload | Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(value, CrawlPayload):
         return value.to_mapping()
@@ -689,7 +677,7 @@ def _check(
     return AiVisibilityCheck(
         area=area,
         check=check,
-        status=normalize_ai_visibility_status(status),
+        status=status,
         details=details,
         recommendation=recommendation,
         key=key,
@@ -745,17 +733,18 @@ def _build_access_checks(ai_rows: list[list[str]]) -> list[AiVisibilityCheck]:
     return [access_check, controls_check]
 
 
+_TITLE_H1_STATUS = {"Exact match": "good", "Aligned": "good", "Different": "info"}
+
+
 def _build_topic_clarity_checks(
     quality: ContentQuality,
     title: str,
     h1: str,
 ) -> list[AiVisibilityCheck]:
-    alignment_status = (
-        "good"
-        if quality.title_present and quality.h1_count == 1 and quality.title_h1_alignment in {"Aligned", "Exact match"}
-        else "warning"
-    )
-    alignment_status = "critical" if not quality.title_present or quality.h1_count == 0 else alignment_status
+    # A slogan as H1 is a normal choice, above all on home pages: worth a look, not a defect.
+    alignment_status = _TITLE_H1_STATUS.get(quality.title_h1_alignment, "warning")
+    if not quality.title_present:
+        alignment_status = "critical"
     topic_alignment = _check(
         "Topic clarity",
         "The page states a clear primary topic",
@@ -799,9 +788,10 @@ def _build_answerability_checks(quality: ContentQuality) -> list[AiVisibilityChe
         "answer_intro",
     )
     chunking_status = (
-        "good" if quality.heading_structure == "Good" and quality.substantial_paragraph_count >= 2 else "warning"
+        "good"
+        if quality.heading_structure in {"Good", "Multiple H1s"} and quality.substantial_paragraph_count >= 2
+        else "warning"
     )
-    chunking_status = "critical" if quality.heading_structure in {"Missing H1", "Multiple H1s"} else chunking_status
     chunking_check = _check(
         "Answerability",
         "The content is easy to chunk into answerable sections",
@@ -880,12 +870,8 @@ def _build_entity_checks(
     social: SocialPayload,
 ) -> list[AiVisibilityCheck]:
     social_titles = [card.title for card in (social.open_graph, social.twitter) if card.title]
-    title_matches = [_overlap_ratio(title, social_title) >= _SOCIAL_TITLE_SIMILARITY for social_title in social_titles]
-    naming_status = (
-        "good"
-        if title and h1 and _overlap_ratio(title, h1) >= _SOCIAL_TITLE_SIMILARITY and all(title_matches or [True])
-        else "warning"
-    )
+    title_matches = [wording_overlap(title, social_title) >= _SOCIAL_TITLE_SIMILARITY for social_title in social_titles]
+    naming_status = "good" if title and all(title_matches) else "warning"
     naming_check = _check(
         "Entity clarity",
         "Naming is consistent across the page and social metadata",

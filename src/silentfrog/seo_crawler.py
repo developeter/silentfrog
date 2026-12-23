@@ -68,7 +68,7 @@ from .seo_basics import extract_seo_basics
 from .structure_signals import extract_structure_signals
 from .tech_stack import detect_tech
 from .transport import allow_private_network, insecure_tls, open_crawl_session
-from .web_hosts import registrable_domain
+from .web_hosts import registrable_domain, site_label
 
 # re-export host delay map for tests
 _HOST_DELAYS = crawl_http._HOST_DELAYS
@@ -449,12 +449,13 @@ async def _analyse(url: str, timeout: int, crawl_options: CrawlOptions) -> Crawl
     language_hint = str(quality_payload.get("language", "")) if isinstance(quality_payload, dict) else ""
     citation_content = extract_citation_content_signals(soup, language_hint)
     plain_text = _extract_plain_text(soup)
-    top_keyword_density = _top_keyword_density(section_payload.get("keywords"))
+    top_keyword, top_keyword_density = _top_keyword(section_payload["keywords"], response.url)
     citation_advanced = extract_citation_advanced_signals(
         soup,
         plain_text,
         language_hint,
         top_keyword_density=top_keyword_density,
+        top_keyword=top_keyword,
     )
     seo_basics = extract_seo_basics(soup, response.url)
     render_payload, vitals_payload = await _collect_render_diff_and_vitals(response, crawl_options, policy)
@@ -702,23 +703,13 @@ async def _collect_ai_citations(url: str) -> dict[str, Any]:
     return payload.to_dict()
 
 
-def _top_keyword_density(keywords: Any) -> float | None:
-    """Pull the highest density from the keyword pipeline output.
-
-    The keyword extractor returns a list of dicts; each carries a
-    ``density`` field. Returns ``None`` when no keywords are present.
-    """
-    if not isinstance(keywords, list):
-        return None
-    densities: list[float] = []
-    for entry in keywords:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            densities.append(float(entry.get("density", 0)))
-        except (TypeError, ValueError):
-            continue
-    return max(densities) if densities else None
+def _top_keyword(keywords: list[dict[str, Any]], page_url: str) -> tuple[str, float]:
+    """Most repeated word and its density, ignoring the site's own name: menus
+    and headers repeat it on every page without anyone stuffing keywords."""
+    own_name = site_label(page_url).casefold()
+    densities = {str(entry["term"]): float(entry["density"]) for entry in keywords if entry["term"] != own_name}
+    term = max(densities, key=densities.__getitem__, default="")
+    return term, densities.get(term, 0.0)
 
 
 async def _collect_crux(url: str) -> dict[str, Any]:

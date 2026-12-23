@@ -22,6 +22,8 @@ import bs4
 from bs4 import BeautifulSoup
 
 from .crawl_types import AiVisibilityCheck
+from .crawler_utils import resolve_url
+from .web_hosts import is_same_site_host
 
 Tag = bs4.element.Tag
 
@@ -71,26 +73,18 @@ def _semantic_counts(soup: BeautifulSoup) -> dict[str, int]:
 
 
 def _link_counts(soup: BeautifulSoup, page_url: str) -> tuple[int, int]:
-    page_host = urlparse(page_url).netloc.lower()
-    total = 0
-    internal = 0
-    for link in soup.find_all("a"):
-        if not isinstance(link, Tag):
-            continue
-        href = (link.get("href") or "").strip()
-        if not href or href.startswith("#") or href.startswith("mailto:") or href.startswith("javascript:"):
-            continue
-        total += 1
-        target_host = urlparse(href).netloc.lower()
-        if not target_host or target_host == page_host:
-            internal += 1
-    return internal, total
+    page_host = urlparse(page_url).netloc
+    hrefs = (str(link["href"]).strip() for link in soup.find_all("a", href=True))
+    targets = [urlparse(resolve_url(page_url, href)) for href in hrefs if href and not href.startswith("#")]
+    web = [target for target in targets if target.scheme in {"http", "https"}]
+    return sum(1 for target in web if is_same_site_host(target.netloc, page_host)), len(web)
 
 
 def _image_alt_counts(soup: BeautifulSoup) -> tuple[int, int]:
     images = [tag for tag in soup.find_all("img") if isinstance(tag, Tag)]
     total = len(images)
-    with_alt = sum(1 for img in images if (img.get("alt") or "").strip())
+    # alt="" is the correct markup for a decorative image, not a missing description.
+    with_alt = sum(1 for img in images if img.has_attr("alt"))
     return with_alt, total
 
 
@@ -180,7 +174,7 @@ def _images_alt_detail(payload: StructurePayload) -> str:
     if payload.images_total == 0:
         return "No <img> elements detected on the page."
     return (
-        f"Images with alt text: {payload.images_with_alt}/{payload.images_total} "
+        f"Images with an alt attribute: {payload.images_with_alt}/{payload.images_total} "
         f"({payload.images_with_alt / payload.images_total:.0%})."
     )
 

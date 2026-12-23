@@ -63,6 +63,11 @@ def test_extract_headers_picks_h1(soup: BeautifulSoup) -> None:
     assert ["h1", "Main Heading"] in headers
 
 
+def test_extract_headers_keeps_document_order() -> None:
+    soup = BeautifulSoup("<h1>A</h1><h2>B</h2><h3>C</h3><h2>D</h2>", "html.parser")
+    assert crawler._extract_headers(soup) == [["h1", "A"], ["h2", "B"], ["h3", "C"], ["h2", "D"]]
+
+
 def test_extract_images_normalises_src(base_url: str, soup: BeautifulSoup) -> None:
     images = crawler._extract_images(base_url, soup)
     assert len(images) == 1

@@ -7,7 +7,8 @@ external citations from the page DOM and JSON-LD schema. Feeds the
 The myth-flagged check ``eeat_external_citations`` follows the §1.5
 rule (absent => info, never warning) — see ``docs/geo_roadmap.md``.
 The other four E-E-A-T checks may warn because they reflect concrete
-best practices, not Google "not required" myths.
+best practices, not Google "not required" myths — but only on articles:
+a home, category or product page is not expected to carry a byline or date.
 """
 
 from __future__ import annotations
@@ -23,12 +24,15 @@ import bs4
 from bs4 import BeautifulSoup
 
 from .crawl_types import AiVisibilityCheck
+from .crawler_utils import resolve_url
+from .schema_rules import audited_type, type_names
+from .web_hosts import is_same_site_host, registrable_domain
 
 Tag = bs4.element.Tag
 
 _DEFAULT_FRESHNESS_DAYS = 365
 _BIO_PATH_HINTS = ("/about", "/author", "/team", "/staff", "/profile", "/chi-siamo")
-_SOCIAL_HOSTS = (
+_SOCIAL_DOMAINS = {
     "facebook.com",
     "twitter.com",
     "x.com",
@@ -38,7 +42,7 @@ _SOCIAL_HOSTS = (
     "tiktok.com",
     "pinterest.com",
     "reddit.com",
-)
+}
 
 
 def _freshness_threshold_days() -> int:
@@ -61,6 +65,7 @@ class EeatPayload:
     author_bio_url: str = ""
     same_as: tuple[str, ...] = ()
     external_citations: tuple[str, ...] = ()
+    is_article: bool = True  # crawls saved before this field graded every page as one
 
     @classmethod
     def empty(cls) -> EeatPayload:
@@ -75,6 +80,7 @@ class EeatPayload:
             "author_bio_url": self.author_bio_url,
             "same_as": list(self.same_as),
             "external_citations": list(self.external_citations),
+            "is_article": self.is_article,
         }
 
     @classmethod
@@ -87,10 +93,11 @@ class EeatPayload:
             byline=str(value.get("byline", "")),
             publish_date=str(value.get("publish_date", "")),
             update_date=str(value.get("update_date", "")),
-            days_since_update=int(value.get("days_since_update", -1) or -1),
+            days_since_update=int(value.get("days_since_update", -1)),
             author_bio_url=str(value.get("author_bio_url", "")),
             same_as=same_as,
             external_citations=citations,
+            is_article=bool(value.get("is_article", True)),
         )
 
 
@@ -105,42 +112,17 @@ def _string_tuple(value: Any) -> Iterable[str]:
     return out
 
 
+def _schema_blocks(schema: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+    blocks = schema.get("blocks", []) if isinstance(schema, Mapping) else []
+    return [block for block in blocks if isinstance(block, Mapping)] if isinstance(blocks, Iterable) else []
+
+
 def _article_blocks(schema: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
-    if not isinstance(schema, Mapping):
-        return []
-    blocks = schema.get("blocks", [])
-    if not isinstance(blocks, Iterable):
-        return []
-    out: list[Mapping[str, Any]] = []
-    article_types = {"article", "newsarticle", "blogposting"}
-    for block in blocks:
-        if not isinstance(block, Mapping):
-            continue
-        raw_type = block.get("@type", "")
-        if isinstance(raw_type, list):
-            primary = str(raw_type[0]) if raw_type else ""
-        else:
-            primary = str(raw_type)
-        if primary.casefold() in article_types:
-            out.append(block)
-    return out
+    return [block for block in _schema_blocks(schema) if audited_type(block.get("@type")) == "article"]
 
 
 def _person_blocks(schema: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
-    if not isinstance(schema, Mapping):
-        return []
-    blocks = schema.get("blocks", [])
-    if not isinstance(blocks, Iterable):
-        return []
-    out: list[Mapping[str, Any]] = []
-    for block in blocks:
-        if not isinstance(block, Mapping):
-            continue
-        raw_type = block.get("@type", "")
-        primary = str(raw_type[0]) if isinstance(raw_type, list) and raw_type else str(raw_type)
-        if primary.casefold() == "person":
-            out.append(block)
-    return out
+    return [block for block in _schema_blocks(schema) if "Person" in type_names(block.get("@type"))]
 
 
 def _byline_from_schema(article_blocks: Iterable[Mapping[str, Any]]) -> str:
@@ -183,8 +165,8 @@ def _byline_from_dom(soup: BeautifulSoup) -> str:
         text = (itemprop.get_text() or "").strip()
         if text:
             return text
-    # <address> element inside <article>
-    address = soup.find("address")
+    # Outside an article, <address> is the contact block of the site.
+    address = soup.select_one("article address")
     if isinstance(address, Tag):
         text = (address.get_text() or "").strip()
         if text:
@@ -279,7 +261,7 @@ def _bio_url_from_dom(soup: BeautifulSoup) -> str:
         href = (link.get("href") or "").strip()
         if not href:
             continue
-        path = urlparse(href).path.lower()
+        path = urlparse(resolve_url("", href)).path.lower()
         rel = " ".join(link.get("rel") or []).lower()
         if rel == "author":
             return href
@@ -308,7 +290,7 @@ def _same_as(person_blocks: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
 
 
 def _external_citations(soup: BeautifulSoup, page_url: str) -> tuple[str, ...]:
-    page_host = urlparse(page_url).netloc.lower()
+    page_host = urlparse(page_url).netloc
     if not page_host:
         return ()
     out: list[str] = []
@@ -319,10 +301,10 @@ def _external_citations(soup: BeautifulSoup, page_url: str) -> tuple[str, ...]:
         href = (link.get("href") or "").strip()
         if not href or href.startswith("#") or href.startswith("mailto:"):
             continue
-        target_host = urlparse(href).netloc.lower()
-        if not target_host or target_host == page_host:
+        target_host = urlparse(resolve_url("", href)).netloc.lower()
+        if not target_host or is_same_site_host(target_host, page_host):
             continue
-        if any(social in target_host for social in _SOCIAL_HOSTS):
+        if registrable_domain(href) in _SOCIAL_DOMAINS:
             continue
         if href in seen:
             continue
@@ -350,6 +332,8 @@ def extract_eeat_signals(
         author_bio_url=bio_url,
         same_as=_same_as(person_blocks),
         external_citations=_external_citations(soup, page_url),
+        # Not og:type: common CMS plugins declare "article" on every page.
+        is_article=bool(article_blocks or byline or publish),
     )
 
 
@@ -364,7 +348,7 @@ _CHECK_META = {
     ),
     "eeat_update_freshness": (
         "Content was updated within the freshness window",
-        "Refresh evergreen pages within SILENTFROG_EEAT_FRESHNESS_DAYS and expose dateModified.",
+        "Review evergreen pages at least once a year and expose dateModified.",
     ),
     "eeat_author_bio": (
         "Author bio or sameAs link is discoverable",
@@ -390,22 +374,14 @@ def _check(key: str, status: str, detail: str) -> AiVisibilityCheck:
     )
 
 
-def _byline_status(byline: str) -> str:
-    return "good" if byline else "warning"
+def _absent(payload: EeatPayload) -> str:
+    return "warning" if payload.is_article else "info"
 
 
-def _publish_status(value: str) -> str:
-    return "good" if value else "warning"
-
-
-def _freshness_status(days: int, threshold: int) -> str:
-    if days < 0:
-        return "warning"
-    return "good" if days <= threshold else "warning"
-
-
-def _bio_status(bio_url: str, same_as: tuple[str, ...]) -> str:
-    return "good" if (bio_url or same_as) else "warning"
+def _freshness_status(payload: EeatPayload, threshold: int) -> str:
+    if payload.days_since_update < 0:
+        return _absent(payload)
+    return "good" if payload.days_since_update <= threshold else "warning"
 
 
 def _citations_status(citations: tuple[str, ...]) -> str:
@@ -415,26 +391,33 @@ def _citations_status(citations: tuple[str, ...]) -> str:
 
 def build_eeat_checks(payload: EeatPayload, freshness_days: int | None = None) -> list[AiVisibilityCheck]:
     threshold = freshness_days if freshness_days is not None else _freshness_threshold_days()
+    absent = _absent(payload)
+    scope = "" if payload.is_article else " Expected on articles; this page is not marked up as one."
+    days = payload.days_since_update
+    has_bio = bool(payload.author_bio_url or payload.same_as)
     return [
-        _check("eeat_author_byline", _byline_status(payload.byline), f"Byline: {payload.byline or '-'}."),
+        _check(
+            "eeat_author_byline",
+            "good" if payload.byline else absent,
+            f"Byline: {payload.byline or '-'}.{scope}",
+        ),
         _check(
             "eeat_publish_date",
-            _publish_status(payload.publish_date),
-            f"datePublished: {payload.publish_date or '-'}.",
+            "good" if payload.publish_date else absent,
+            f"datePublished: {payload.publish_date or '-'}.{scope}",
         ),
         _check(
             "eeat_update_freshness",
-            _freshness_status(payload.days_since_update, threshold),
+            _freshness_status(payload, threshold),
             (
                 f"dateModified: {payload.update_date or '-'}; Days since update: "
-                f"{payload.days_since_update if payload.days_since_update >= 0 else '-'}; "
-                f"Threshold: {threshold} days."
+                f"{days if days >= 0 else '-'}; Threshold: {threshold} days.{scope}"
             ),
         ),
         _check(
             "eeat_author_bio",
-            _bio_status(payload.author_bio_url, payload.same_as),
-            f"Bio URL: {payload.author_bio_url or '-'}; sameAs count: {len(payload.same_as)}.",
+            "good" if has_bio else absent,
+            f"Bio URL: {payload.author_bio_url or '-'}; sameAs count: {len(payload.same_as)}.{scope}",
         ),
         _check(
             "eeat_external_citations",

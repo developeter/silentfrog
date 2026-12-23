@@ -31,6 +31,7 @@ import bs4
 from bs4 import BeautifulSoup
 
 from .crawl_types import AiVisibilityCheck
+from .wording import count_words
 
 Tag = bs4.element.Tag
 
@@ -93,6 +94,8 @@ class AdvancedCitationPayload:
     keyword_warning: bool
     authoritative_tone_ratio: float
     word_count: int
+    top_keyword: str = ""
+    top_keyword_density: float = 0.0
 
     @classmethod
     def empty(cls) -> AdvancedCitationPayload:
@@ -121,6 +124,8 @@ class AdvancedCitationPayload:
             "keyword_warning": self.keyword_warning,
             "authoritative_tone_ratio": self.authoritative_tone_ratio,
             "word_count": self.word_count,
+            "top_keyword": self.top_keyword,
+            "top_keyword_density": self.top_keyword_density,
         }
 
     @classmethod
@@ -144,6 +149,8 @@ class AdvancedCitationPayload:
             keyword_warning=bool(value.get("keyword_warning", False)),
             authoritative_tone_ratio=float(value.get("authoritative_tone_ratio", 0.0) or 0.0),
             word_count=int(value.get("word_count", 0) or 0),
+            top_keyword=str(value.get("top_keyword", "")),
+            top_keyword_density=float(value.get("top_keyword_density", 0.0) or 0.0),
         )
 
 
@@ -284,6 +291,7 @@ def extract_citation_advanced_signals(
     plain_text: str,
     language: str,
     top_keyword_density: float | None = None,
+    top_keyword: str = "",
 ) -> AdvancedCitationPayload:
     """Top-level extractor used by seo_crawler.analyse.
 
@@ -294,14 +302,15 @@ def extract_citation_advanced_signals(
     """
     threshold = _keyword_density_threshold()
     keyword_warning = (top_keyword_density or 0.0) > threshold
-    words = re.findall(r"\b[\w']+\b", plain_text, re.UNICODE)
     return AdvancedCitationPayload(
         quotations=detect_quotations(soup),
         readability=estimate_readability(plain_text, language),
         vocab_ttr=vocabulary_diversity(plain_text),
         keyword_warning=keyword_warning,
         authoritative_tone_ratio=_authoritative_tone_ratio(plain_text, language),
-        word_count=len(words),
+        word_count=count_words(plain_text),
+        top_keyword=top_keyword,
+        top_keyword_density=top_keyword_density or 0.0,
     )
 
 
@@ -331,7 +340,7 @@ _CHECK_META: dict[str, tuple[str, str, str]] = {
     "citation_no_keyword_stuffing": (
         "Citation readiness",
         "Top keyword density stays below the anti-stuffing threshold",
-        "Keep the top keyword density below SILENTFROG_KEYWORD_WARN_DENSITY (heuristic default 4%). "
+        "Vary the wording: one keyword should stay below about 4% of the text. "
         "The Princeton GEO study (KDD 2024) found keyword stuffing reduced visibility below baseline.",
     ),
     "citation_authoritative_tone": (
@@ -386,9 +395,10 @@ def _stuffing_status(payload: AdvancedCitationPayload) -> tuple[str, str]:
     threshold = _keyword_density_threshold()
     if payload.word_count < 50:
         return "info", "Text too short to evaluate keyword stuffing."
+    top = f'"{payload.top_keyword}" is {payload.top_keyword_density:.1f}% of the words. ' if payload.top_keyword else ""
     if payload.keyword_warning:
-        return "warning", f"Top keyword density above the {threshold}% Silentfrog heuristic threshold."
-    return "good", f"Top keyword density at or below the {threshold}% Silentfrog heuristic threshold."
+        return "warning", f"{top}Top keyword density above the {threshold}% Silentfrog heuristic threshold."
+    return "good", f"{top}Top keyword density at or below the {threshold}% Silentfrog heuristic threshold."
 
 
 def _tone_status(payload: AdvancedCitationPayload) -> tuple[str, str]:
