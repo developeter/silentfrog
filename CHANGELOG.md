@@ -2,6 +2,91 @@
 
 ## 2.0.0
 
+### Fewer false alarms, clearer results
+
+An overnight pass over real sites (news, shops, documentation, recipes, app
+stores) looked for findings that were wrong, unclear or missing.
+
+#### Changed
+- **Issues have fixed, plain titles** and grouped views say how many pages each
+  one affects. The site health score is now 0-100, higher is better.
+- **Site Crawl results** are split into **Overview** (recap and charts) and
+  **Pages** (the table). The row of eleven buttons became two menus, **Export**
+  and **Explore**. Charts use horizontal bars with the count next to each label.
+- **Structured data rules follow Google's current guides.** Only required
+  properties are errors; the rest are recommendations. Article and Organization
+  have no required property. Recipe, Event, VideoObject, JobPosting and
+  SoftwareApplication are now checked. FAQ and HowTo say that Google no longer
+  shows a rich result. Tables and exports list only the types found on the page.
+- **Blocked AI bots are judged by what they do.** Blocking a crawler that only
+  collects training data (GPTBot, ClaudeBot, CCBot, Google-Extended, Amazonbot
+  and others) is Info; blocking one that feeds search or answers stays Critical.
+  `MistralAI-Index` and `Meta-WebIndexer` replace the retired `anthropic-ai` and
+  `Claude-Web`. The log analysis also recognises Amazon's and Mistral's newer agents.
+- **Links that refuse automated checks** (401, 403, 429, 503, 999) are listed as
+  "could not be checked", no longer as broken.
+- **Weight limits follow the real web** (HTTP Archive, 2025). Half of all pages
+  used to exceed the "critical" page weight. A warning now starts around the
+  median page and a critical around the heaviest quarter, and the evidence shows
+  the typical value. Lazy images and inline scripts no longer count as requests,
+  and third parties are counted by domain, so an image CDN is one dependency.
+- **One cause, one finding.** A missing H1 was reported up to five times. Broad
+  checks are now left out when the specific issue behind them is listed.
+- **Indexability advice names the cause**: noindex, redirect, robots.txt and
+  canonical each have their own explanation.
+- **HTML report:** "Pages to fix first" ranks pages by the points they lose, names
+  the main issues and links to each page.
+- **Title and description** are measured in pixels against the space a search
+  result has, not in characters.
+- **Author, date and freshness checks** only warn on articles.
+- **Word counts, keyword density and thin-content checks** work for Chinese,
+  Japanese, Thai and other scripts written without spaces. Density is the share
+  of all words. The site's own name does not count as keyword stuffing.
+- **Images:** a broken image, a missing `alt` and a possible optimisation are
+  three separate issues. An empty `alt` is accepted as decorative, a 2x image is
+  not called oversized, and images under 8 KB get no format advice.
+- The favicon comes from the audited site itself, not from Google's service.
+- Empty tables say why they are empty; the Meta tab lists a missing title or
+  description.
+
+#### Added
+- New issues: duplicate title, description or text across pages; canonical to a
+  page that is not indexable; hreflang without a return link; non-indexable or
+  orphan URLs in the sitemap; internal links through a redirect; no mobile viewport;
+  HTML too large (Googlebot reads only the first 2 MB).
+- **Anti-bot pages are recognised** (Cloudflare, AWS WAF, Fastly, DataDome, Imperva,
+  HUMAN). Silentfrog says so instead of auditing the "checking your browser" screen.
+- **Hreflang codes are checked against the ISO lists Google supports**: `en-UK`, `jp`
+  and `es-419` are flagged, and the warning names the codes to fix.
+- **XML sitemap export** of the indexable pages (Export menu, or
+  `silentfrog-cli crawl ... --out-sitemap FILE`).
+
+#### Fixed
+- Pages in legacy encodings, gzip or BOM-prefixed sitemaps, and sites that switch
+  between `www` and the bare domain are read correctly.
+- A crawl that hits a disk or database error stops with the reason instead of
+  skipping pages silently, and says when it stopped at the URL limit.
+- An error page (4xx/5xx) reports only the HTTP error, not its thin text or
+  missing tags.
+- Microdata and RDFa are read again: the `extruct` dependency could not load with
+  the current `lxml` and had been skipped silently. A small built-in reader
+  replaces it, which removes ten packages from the lock file.
+- The AI export never listed heavy images, because it could not read sizes such
+  as "420.0 KiB".
+- One bot blocked by a firewall no longer makes the per-bot rendering check claim
+  that every bot sees different content.
+- A long `Crawl-delay` no longer turns one page audit into many minutes: link and
+  hreflang checks each stop after 30 seconds of waiting per host, and the rest are
+  marked "Not checked".
+- `llms.txt` exports use the site's name as heading, drop the site name and the
+  descriptions that many titles and pages repeat, and list a paginated page once.
+- Pages of one paginated list may share title and description, as Google says.
+- A site crawl reads several sitemaps at a time, so large sitemap indexes and sites
+  that do not answer no longer keep it waiting one file after the other.
+- `silentfrog-cli crawl` prints its progress on standard error every 25 pages.
+- Structured data nested hundreds of levels deep no longer stalls the audit.
+- Link extraction no longer slows down sharply on pages with thousands of links.
+
 ### Help > About no longer freezes the app
 
 Opening About ran two `git` commands on the UI thread (about 0.6 s here, seconds

@@ -527,7 +527,7 @@ Defaults are intentionally conservative:
 - URL cap: **500**
 - speed: **Gentle crawl**
 - per-host concurrency: **2**
-- robots crawl-delay: respected when available
+- robots crawl-delay: respected when available; with a long delay, link checks that do not fit in 30 seconds per host and page are marked "Not checked"
 - recursive link discovery: **on** by default when only a base URL is given (Hybrid mode); off when you supply an explicit URL list or sitemap
 
 Leaving the sitemap field empty lets Silentfrog auto-detect sitemaps from the base URL. If no sitemap yields URLs, Silentfrog falls back to auditing the base URL only.
@@ -540,14 +540,15 @@ Recent v2.0 work hardened large-site crawling:
 - **Audit profiles:** a **Lightweight / Standard / Deep** selector gates per-page *network* cost (extra HTTP probes, rendering, integrations) — local HTML parsing always runs. Site crawls default to **Standard**, single-page audits use **Deep**, and very large URL lists auto-suggest **Lightweight**.
 - **Resume:** a crawl that is cancelled or interrupted can resume and re-run only the unfinished URLs (the SQLite frontier tracks per-URL state).
 - **Results table:** sorting, filtering, and paging run in SQL against the store, so the GUI stays responsive on large runs.
-- **Overview charts (optional):** with the `silentfrog[charts]` extra (PyQtGraph, bundled by default by the source installer) installed, the results screen shows small HTTP-status, indexability, and GEO-score distribution charts once a crawl completes; without the extra the same figures render as a compact text summary. Chart data comes from read-only store aggregates, so it never re-materialises the crawl in RAM.
-- **Link graph:** the **Link graph** button visualises the crawl tree (nodes coloured by GEO Score, edges from the page that first linked to each URL, orphan pages flagged). Large graphs are sampled to the most-central nodes; scroll to zoom, drag to pan, and use **Fit all** / **Reset zoom**.
-- **Topic map:** the **Topic map** button (`content_clusters.py`) plots crawled pages as a content-cluster scatter — one dot per page, colour by topic cluster, position from stored topic-embedding vectors. Needs the opt-in "Topic embeddings (local model)" crawl setting, which requires the `silentfrog[embeddings]` extra (downloads a small sentence-transformers model locally on first use; no network calls for page content).
-- **Map redirects:** the **Map redirects** button (`redirect_mapping.py`) is a site-migration helper — it suggests old→new URL redirects by matching pages that vanished or went 404/410 since the previous crawl against this crawl's indexable pages (topic-embedding similarity when both crawls have one, text/path matching otherwise), and exports the suggestions as a CSV you can feed straight into the Massive Redirect Check.
-- **Generate llms.txt:** the **Generate llms.txt** button (`exporters/llms_txt.py`) drafts an [llms.txt](https://llmstxt.org) file from the crawl — a title, a summary, and H2 sections of links to the pages that were actually crawled and indexable. Review it before publishing; it's a starting draft, not a validated policy file. The same module also backs the `access_llms_txt_conformance` check, which flags a present-but-malformed `llms.txt` (an absent one stays silent).
+- **Overview charts (optional):** with the `silentfrog[charts]` extra (PyQtGraph, bundled by default by the source installer) installed, the **Overview** tab shows HTTP-status, indexability, and GEO-score distribution charts once a crawl completes; without the extra the same figures render as a compact text summary. Chart data comes from read-only store aggregates, so it never re-materialises the crawl in RAM.
+- **Link graph:** **Explore > Link graph** visualises the crawl tree (nodes coloured by GEO Score, edges from the page that first linked to each URL, orphan pages flagged). Large graphs are sampled to the most-central nodes; scroll to zoom, drag to pan, and use **Fit all** / **Reset zoom**.
+- **Topic map:** **Explore > Topic map** (`content_clusters.py`) plots crawled pages as a content-cluster scatter — one dot per page, colour by topic cluster, position from stored topic-embedding vectors. Needs the opt-in "Topic embeddings (local model)" crawl setting, which requires the `silentfrog[embeddings]` extra (downloads a small sentence-transformers model locally on first use; no network calls for page content).
+- **Map redirects:** **Explore > Map redirects** (`redirect_mapping.py`) is a site-migration helper — it suggests old→new URL redirects by matching pages that vanished or went 404/410 since the previous crawl against this crawl's indexable pages (topic-embedding similarity when both crawls have one, text/path matching otherwise), and exports the suggestions as a CSV you can feed straight into the Massive Redirect Check.
+- **XML sitemap:** the **Export** menu writes a sitemap of the pages that answered 200 and are indexable (`exporters/sitemap_xml.py`; from the command line, `silentfrog-cli crawl <url> --out-sitemap sitemap.xml`).
+- **Generate llms.txt:** **Export > Generate llms.txt** (`exporters/llms_txt.py`) drafts an [llms.txt](https://llmstxt.org) file from the crawl — a title, a summary, and H2 sections of links to the pages that were actually crawled and indexable. Review it before publishing; it's a starting draft, not a validated policy file. The same module also backs the `access_llms_txt_conformance` check, which flags a present-but-malformed `llms.txt` (an absent one stays silent).
 - **Scale:** memory is measured against a synthetic gate up to **100k URLs**. **~1M-URL crawling is a future, post-gate goal — it is not a verified or supported production scale yet.**
 
-The setup form and results table are separate screens. After **Start crawl**, the setup form is hidden and the results screen shows the discovered URL count, filters, table, export action, and crawl progress.
+The setup form and results table are separate screens. After **Start crawl**, the results screen replaces the form. Its **Overview** tab has the recap (worst issues first, with the number of pages affected) and the charts; its **Pages** tab has the table with filters. The **Export** and **Explore** menus sit below both.
 
 Completed Site Crawls are saved locally and can be opened from **View past scans**. The history browser lists saved runs by site/date, shows a summary and diff against the previous local run for the same site, and lets you export or delete selected local history files. This is local-only; it does not sync to Google Drive or any remote service.
 
@@ -569,7 +570,7 @@ For Cloudflare/WAF-protected sites, start slowly and use approved headers/cookie
 
 ### Keyword analysis & fine tuning
 
-Silentfrog extracts 1/2/3‑grams together with density, heading coverage, title/meta usage, and first-occurrence data. High-density terms are highlighted in the GUI, summarised at the top of the tab, and exported in the **Keywords** worksheet.
+Silentfrog extracts 1/2/3‑grams together with density (the share of all words on the page), heading coverage, title/meta usage, and first-occurrence data. High-density terms are highlighted in the GUI, summarised at the top of the tab, and exported in the **Keywords** worksheet.
 
 Power users can adjust the density warning threshold (default **4 %**) by setting an environment variable before launching the app:
 
@@ -628,7 +629,7 @@ Silentfrog includes a **gentle crawl mode** for fragile staging sites or wheneve
    * **Standard** – fast crawl, gentle features off.
    * **Gentle** – safe defaults (2 parallel requests, retries on 403/429, crawl-delay respected).
    * **Custom** – enable gentle mode but customise the `Max parallel requests` spinner and optional headers/cookies.
-4. Advanced users can supply headers (e.g. `Authorization: Bearer …`) or cookies; these are merged into every request while the crawl runs.
+4. Advanced users can supply headers (e.g. `Authorization: Bearer …`) or cookies; these are sent only to the origin being audited.
 
 > Unchecking the box resets the preset to **Standard** (parallel = 4) so the UI always reflects the active profile.
 
