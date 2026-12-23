@@ -111,10 +111,12 @@ def test_third_party_issue_evidence_names_top_hosts() -> None:
     }
     script_stats = {"blocking": {"count": 0, "bytes": 0}, "async": {"count": 0, "bytes": 0}}
     summary = {
+        "transfer_size": 0,
         "total_page_bytes": 0,
-        "total_resource_count": 0,
+        "request_count": 1,
         "third_party_bytes": 700_000,
         "third_party_count": 6,
+        "third_party_site_count": 3,
     }
     third_party_hosts = [
         {"host": "a.example.com", "bytes": 400_000, "count": 3, "types": ["JS"]},
@@ -134,7 +136,7 @@ def test_third_party_issue_evidence_names_top_hosts() -> None:
 def test_build_performance_issues_keeps_thresholds_and_order() -> None:
     resources = {
         "css": {"count": 4, "bytes": 130_000},
-        "js": {"count": 7, "bytes": 710_000},
+        "js": {"count": 7, "bytes": 1_310_000},
         "img": {"count": 3, "bytes": 1_600_000},
         "font": {"count": 1, "bytes": 40_000},
         "other": {"count": 0, "bytes": 0},
@@ -144,10 +146,12 @@ def test_build_performance_issues_keeps_thresholds_and_order() -> None:
         "async": {"count": 5, "bytes": 80_000},
     }
     summary = {
-        "total_page_bytes": 2_100_000,
-        "total_resource_count": 28,
+        "transfer_size": 90_000,
+        "total_page_bytes": 4_600_000,
+        "request_count": 80,
         "third_party_bytes": 700_000,
         "third_party_count": 6,
+        "third_party_site_count": 3,
     }
 
     issues = _build_performance_issues(resources, script_stats, summary)
@@ -164,8 +168,34 @@ def test_build_performance_issues_keeps_thresholds_and_order() -> None:
     assert issues[0]["severity"] == "critical"
     assert issues[1]["severity"] == "critical"
     assert issues[3]["severity"] == "warning"
-    assert issues[5]["severity"] == "warning"
+    assert issues[5]["severity"] == "info"
     assert issues[6]["severity"] == "critical"
+
+
+def _weight_issues(html_bytes: int, js_bytes: int, image_bytes: int, requests: int) -> dict[str, str]:
+    resources = {key: {"count": 0, "bytes": 0} for key in ("css", "js", "img", "font", "other")}
+    resources["js"]["bytes"] = js_bytes
+    resources["img"]["bytes"] = image_bytes
+    summary = {
+        "transfer_size": html_bytes,
+        "total_page_bytes": html_bytes + js_bytes + image_bytes,
+        "request_count": requests,
+        "third_party_bytes": 0,
+        "third_party_count": 0,
+        "third_party_site_count": 0,
+    }
+    issues = _build_performance_issues(resources, {"blocking": {"count": 0, "bytes": 0}}, summary)
+    return {issue["key"]: issue["severity"] for issue in issues}
+
+
+def test_a_typical_web_page_has_no_weight_issues() -> None:
+    # Medians of the 2025 Web Almanac: half of the web must not read as a performance risk.
+    assert _weight_issues(35_000, 690_000, 750_000, 74) == {}
+
+
+def test_html_past_the_googlebot_limit_is_critical() -> None:
+    assert _weight_issues(900_000, 0, 0, 1) == {"html_weight": "warning"}
+    assert _weight_issues(2 * 1024 * 1024, 0, 0, 1) == {"html_weight": "critical"}
 
 
 @pytest.mark.asyncio
@@ -199,9 +229,9 @@ async def test_collect_performance_metrics_inline_resources() -> None:
     assert metrics["transfer_size"] > 0
     assert metrics["summary"]["total_page_bytes"] >= metrics["transfer_size"]
     assert metrics["summary"]["total_resource_count"] >= 2
-    assert metrics["summary"]["warning_issue_count"] >= 1
-    assert metrics["summary"]["verdict"] in {"Needs work", "High performance risk"}
-    assert any(issue["key"] == "blocking_js" for issue in metrics["issues"])
+    # Inline code needs no download, so it is weighed but never called blocking.
+    assert metrics["summary"]["verdict"] == "Good"
+    assert metrics["issues"] == []
     breakdown = {entry["type"]: entry for entry in metrics["resource_breakdown"]}
     assert breakdown["html"]["bytes"] == metrics["transfer_size"]
     assert breakdown["js"]["bytes"] == summary["js"]["bytes"]
@@ -321,3 +351,63 @@ async def test_measure_remote_resources_honors_limit(monkeypatch) -> None:
     # limit applied per resource type
     assert len(per_url["js"]) <= 2
     assert len(per_url["css"]) <= 2
+
+
+async def _metrics_for(html: str, url: str = "https://example.com/") -> dict:
+    response = HttpResponse(body=html, url=url, status=200, headers={}, total_ms=10.0, ttfb_ms=5.0)
+    return await _collect_performance_metrics(response, BeautifulSoup(html, "html.parser"), probe_resources=False)
+
+
+@pytest.mark.asyncio
+async def test_only_classic_external_head_scripts_count_as_blocking() -> None:
+    metrics = await _metrics_for(
+        """
+        <html><head>
+          <link rel="preload" as="script" href="/blocking.js">
+          <script src="/blocking.js"></script>
+          <script src="/module.js" type="module"></script>
+          <script src="/later.js" defer></script>
+          <script src="/old-browsers.js" nomodule></script>
+          <script type="application/ld+json">{"@type": "Organization"}</script>
+        </head><body><script src="/end-of-body.js"></script></body></html>
+        """
+    )
+    assert metrics["scripts"]["blocking"]["count"] == 1
+    assert metrics["scripts"]["async"]["count"] == 3
+    assert metrics["resource_summary"]["js"]["count"] == 4
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_resource_is_counted_once() -> None:
+    icons = "".join(f'<img src="/sprite.svg#{name}">' for name in ("cart", "menu", "user"))
+    metrics = await _metrics_for(f"<html><body>{icons}</body></html>")
+    assert metrics["resource_summary"]["img"]["count"] == 1
+    assert [item["url"] for item in metrics["heaviest_resources"]] == ["https://example.com/sprite.svg"]
+
+
+@pytest.mark.asyncio
+async def test_hosts_sharing_only_a_public_suffix_are_third_party() -> None:
+    metrics = await _metrics_for(
+        '<img src="https://cdn.shop.co.uk/a.png"><img src="https://ads.tracker.co.uk/b.png">',
+        url="https://www.shop.co.uk/",
+    )
+    assert [host["host"] for host in metrics["third_party_hosts"]] == ["ads.tracker.co.uk"]
+
+
+@pytest.mark.asyncio
+async def test_lazy_images_and_inline_scripts_are_not_requests_at_load() -> None:
+    images = "".join(f'<img src="/{n}.jpg" loading="lazy">' for n in range(200))
+    body = f'<html><body><script>var a = 1;</script><img src="/hero.jpg">{images}</body></html>'
+    response = HttpResponse(body=body, url="https://example.com/", status=200, headers={}, total_ms=1.0, ttfb_ms=1.0)
+    metrics = await _collect_performance_metrics(response, BeautifulSoup(body, "html.parser"), probe_resources=False)
+    assert metrics["summary"]["request_count"] == 2
+    assert "request_count" not in {issue["key"] for issue in metrics["issues"]}
+
+
+@pytest.mark.asyncio
+async def test_many_files_from_one_image_host_are_not_third_party_overhead() -> None:
+    body = "".join(f'<img src="https://cdn.example.net/{n}.jpg">' for n in range(60))
+    response = HttpResponse(body=body, url="https://example.com/", status=200, headers={}, total_ms=1.0, ttfb_ms=1.0)
+    metrics = await _collect_performance_metrics(response, BeautifulSoup(body, "html.parser"), probe_resources=False)
+    assert metrics["summary"]["third_party_count"] == 60
+    assert metrics["issues"] == []

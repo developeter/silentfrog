@@ -9,7 +9,7 @@ from dataclasses import dataclass
 class PerformanceContext:
     """Snapshot of high-level performance data used to derive open-source hints."""
 
-    transfer_size: int
+    page_bytes: int
     css_count: int
     js_count: int
     img_count: int
@@ -29,8 +29,8 @@ class _GuideHint:
         return f"{self.title}: {self.rationale} ({self.url})"
 
 
-def _over_budget_transfer(context: PerformanceContext) -> bool:
-    return context.transfer_size > 1_500_000
+def _heavier_than_median(context: PerformanceContext) -> bool:
+    return context.page_bytes > 2_400_000
 
 
 def _slow_navigation(context: PerformanceContext) -> bool:
@@ -44,9 +44,9 @@ def _script_heavy(context: PerformanceContext) -> bool:
 _GUIDE_HINTS: list[_GuideHint] = [
     _GuideHint(
         title="HTTP Archive Web Almanac (open source)",
-        rationale="Page weight is above 1.5 MB; compare with the community benchmarks",
-        url="https://almanac.httparchive.org/en/2023/performance#page-weight",
-        condition=_over_budget_transfer,
+        rationale="The page is heavier than the median 2.4 MB; compare with the community benchmarks",
+        url="https://almanac.httparchive.org/en/2025/page-weight",
+        condition=_heavier_than_median,
     ),
     _GuideHint(
         title="RAIL performance model (web.dev)",

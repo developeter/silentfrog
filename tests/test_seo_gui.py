@@ -1483,14 +1483,12 @@ def test_performance_tab_renders_summary_and_opportunities(qtbot):
     assert "Critical" in opp_html
     assert "Warning" in opp_html
 
-    offender_model = tab._offender_view.model()
-    assert offender_model is not None
-    assert offender_model.rowCount() == 2
-    assert offender_model.data(offender_model.index(0, 0)) == "JS"
-    assert offender_model.data(offender_model.index(0, 2)) == "Blocking"
-    assert offender_model.data(offender_model.index(0, 3)) == "40.0 KB"
-    assert offender_model.data(offender_model.index(1, 2)) == "Async"
-    assert offender_model.data(offender_model.index(1, 3)) == "80.0 KB"
+    # A crawl stored before heaviest_resources existed still fills the table.
+    heaviest = tab._heaviest_view.model()
+    assert [[heaviest.index(row, column).data() for column in range(5)] for row in range(heaviest.rowCount())] == [
+        ["https://example.com/app.js", "JS", "40.0 KB", "-", "Blocking"],
+        ["https://example.com/photo.jpg", "IMG", "80.0 KB", "-", "-"],
+    ]
 
 
 def test_performance_tab_renders_heaviest_resources_and_third_party_hosts(qtbot) -> None:
@@ -1527,8 +1525,8 @@ def test_performance_tab_renders_heaviest_resources_and_third_party_hosts(qtbot)
     assert hosts_model.data(hosts_model.index(0, 2)) == "117.2 KB"
     assert hosts_model.data(hosts_model.index(0, 3)) == "JS"
 
-    assert "registrable" in tab._heaviest_label.toolTip().lower()
-    assert "registrable" in tab._third_party_label.toolTip().lower()
+    assert "registrable" in tab._sections.tabToolTip(1).lower()
+    assert "registrable" in tab._sections.tabToolTip(2).lower()
 
 
 def test_performance_tab_handles_null_types_in_third_party_host(qtbot) -> None:
@@ -1564,11 +1562,6 @@ def test_performance_tab_empty_state_is_stable(qtbot) -> None:
     assert model.rowCount() == 1
     assert model.data(model.index(0, 0)) == "No major performance issues detected"
     assert model.data(model.index(0, 1)) == "OK"
-    offender_model = tab._offender_view.model()
-    assert offender_model is not None
-    assert offender_model.rowCount() == 1
-    assert offender_model.data(offender_model.index(0, 0)) == "-"
-    assert offender_model.data(offender_model.index(0, 1)) == "-"
     heaviest_model = tab._heaviest_view.model()
     assert heaviest_model is not None
     assert heaviest_model.rowCount() == 1

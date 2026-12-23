@@ -51,10 +51,11 @@ from .perf_metrics import (
     performance_resource_tooltip,
     performance_summary_tooltip,
     performance_third_party_hosts_tooltip,
+    script_loading_label,
 )
 from .serp_audit_view import serp_audit_rows
 from .tech_extraction_view import extraction_rows, tech_rows
-from .theme import current_theme
+from .theme import current_theme, left_align_tab_bar
 
 _AI_CRAWL_HEADERS = [
     "Agent",
@@ -75,6 +76,8 @@ _AI_CRAWL_HEADER_TOOLTIPS = [
     "Final AI access verdict for this crawler: Allowed, Limited, or Blocked.",
     "Why the verdict was assigned, including matched robots.txt rules or restrictive meta directives.",
 ]
+
+_PARTY_LABELS = {True: "Third-party", False: "First-party"}
 
 _AI_VISIBILITY_HEADERS = ["Area", "Check", "Status", "Details", "Recommendation"]
 
@@ -1002,30 +1005,28 @@ class PerformanceTab(TableTab):
         self._summary = _rich_label()
         self._opportunities = _rich_label()
         self._scripts = _rich_label()
-        self._offender_view: QtWidgets.QTableView = QtWidgets.QTableView()
-        _configure_table_view_geometry(self._offender_view)
-        self._offender_view.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self._offender_view.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        self._offender_view.setSortingEnabled(True)
-        self._offender_view.setAlternatingRowColors(True)
-        self._heaviest_label = _rich_label(performance_heaviest_resources_tooltip())
-        self._heaviest_label.setText("<b>Heaviest resources</b>")
         self._heaviest_view = self._new_detail_table_view()
-        self._third_party_label = _rich_label(performance_third_party_hosts_tooltip())
-        self._third_party_label.setText("<b>Third-party by host</b>")
         self._third_party_hosts_view = self._new_detail_table_view()
-        self._heaviest_resources: list[dict[str, Any]] = []
-        self._third_party_hosts: list[dict[str, Any]] = []
         self._current_metrics = PerformanceMetrics.empty()
         self._is_rendering = False
         self._layout.insertWidget(0, self._summary)
         self._layout.insertWidget(1, self._scripts)
-        self._layout.addWidget(self._opportunities)
-        self._layout.addWidget(self._offender_view)
-        self._layout.addWidget(self._heaviest_label)
-        self._layout.addWidget(self._heaviest_view)
-        self._layout.addWidget(self._third_party_label)
-        self._layout.addWidget(self._third_party_hosts_view)
+        self._layout.addWidget(self._build_sections())
+
+    def _build_sections(self) -> QtWidgets.QTabWidget:
+        issues = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(issues)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.view, 1)
+        layout.addWidget(self._opportunities)
+        self._sections = QtWidgets.QTabWidget()
+        left_align_tab_bar(self._sections)
+        self._sections.addTab(issues, "Issues")
+        self._sections.addTab(self._heaviest_view, "Heaviest resources")
+        self._sections.addTab(self._third_party_hosts_view, "Third-party by host")
+        self._sections.setTabToolTip(1, performance_heaviest_resources_tooltip())
+        self._sections.setTabToolTip(2, performance_third_party_hosts_tooltip())
+        return self._sections
 
     @staticmethod
     def _new_detail_table_view() -> QtWidgets.QTableView:
@@ -1033,30 +1034,13 @@ class PerformanceTab(TableTab):
         _configure_table_view_geometry(view)
         view.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         view.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        view.setSortingEnabled(True)
+        _enable_sorting(view)
         view.setAlternatingRowColors(True)
         return view
 
-    @staticmethod
-    def _dict_list(raw: Any) -> list[dict[str, Any]]:
-        if not isinstance(raw, list):
-            return []
-        return [dict(item) for item in raw if isinstance(item, Mapping)]
-
     def update(self, data: object) -> None:
-        metrics = PerformanceMetrics.empty()
-        heaviest_resources: list[dict[str, Any]] = []
-        third_party_hosts: list[dict[str, Any]] = []
-        if isinstance(data, PerformanceMetrics):
-            metrics = data
-        elif isinstance(data, dict):
-            metrics = PerformanceMetrics.from_raw(data)
-            heaviest_resources = self._dict_list(data.get("heaviest_resources"))
-            third_party_hosts = self._dict_list(data.get("third_party_hosts"))
-        self._current_metrics = metrics
-        self._heaviest_resources = heaviest_resources
-        self._third_party_hosts = third_party_hosts
-        self._render(metrics)
+        self._current_metrics = data if isinstance(data, PerformanceMetrics) else PerformanceMetrics.from_raw(data)
+        self._render(self._current_metrics)
 
     def _render(self, metrics: PerformanceMetrics) -> None:
         if self._is_rendering:
@@ -1080,24 +1064,17 @@ class PerformanceTab(TableTab):
                 (3, QtWidgets.QHeaderView.Stretch),
             )
             self._opportunities.setText(self._opportunities_html(metrics, dark_theme))
-            self._offender_view.setModel(GenericModel(["Type", "URL", "Script", "Bytes"], self._offender_rows(metrics)))
-            _set_header_modes(
-                _header(self._offender_view),
-                (0, QtWidgets.QHeaderView.ResizeToContents),
-                (1, QtWidgets.QHeaderView.Stretch),
-                (2, QtWidgets.QHeaderView.ResizeToContents),
-                (3, QtWidgets.QHeaderView.ResizeToContents),
-            )
             self._heaviest_view.setModel(
                 GenericModel(
-                    ["URL", "Type", "Size", "Party"],
-                    self._heaviest_resource_rows(),
+                    ["URL", "Type", "Size", "Party", "Loading"],
+                    self._heaviest_resource_rows(metrics),
                     header_tooltips=[
                         "Resource address, or a short label for inline/data content.",
                         "Detected resource type: CSS, JS, IMG, FONT, or OTHER.",
                         "Measured or inferred size in bytes.",
                         "First-party matches the page's own registrable domain; "
                         "third-party is served from a different one.",
+                        "Scripts only. Blocking: in the page head without async or defer.",
                     ],
                 )
             )
@@ -1107,11 +1084,12 @@ class PerformanceTab(TableTab):
                 (1, QtWidgets.QHeaderView.ResizeToContents),
                 (2, QtWidgets.QHeaderView.ResizeToContents),
                 (3, QtWidgets.QHeaderView.ResizeToContents),
+                (4, QtWidgets.QHeaderView.ResizeToContents),
             )
             self._third_party_hosts_view.setModel(
                 GenericModel(
                     ["Host", "Requests", "Size", "Types"],
-                    self._third_party_host_rows(),
+                    self._third_party_host_rows(metrics),
                     header_tooltips=[
                         "External hostname serving these resources.",
                         "Number of resources fetched from this host.",
@@ -1128,7 +1106,6 @@ class PerformanceTab(TableTab):
                 (3, QtWidgets.QHeaderView.ResizeToContents),
             )
             self._apply_table_palette(self.view)
-            self._apply_table_palette(self._offender_view)
             self._apply_table_palette(self._heaviest_view)
             self._apply_table_palette(self._third_party_hosts_view)
         finally:
@@ -1282,31 +1259,22 @@ class PerformanceTab(TableTab):
             f"<span style='color:{ok_text}'>No issues detected.</span>"
         )
 
-    def _offender_rows(self, metrics: PerformanceMetrics) -> list[list[str]]:
-        rows = [
-            [
-                offender.resource_type.upper() or "-",
-                offender.url or "-",
-                "Blocking" if offender.blocking else "Async",
-                self._format_bytes(offender.bytes),
-            ]
-            for offender in metrics.top_offenders
-        ]
-        return rows or [["-", "-", "-", "-"]]
-
-    def _heaviest_resource_rows(self) -> list[list[str]]:
+    def _heaviest_resource_rows(self, metrics: PerformanceMetrics) -> list[list[str]]:
+        # Crawls stored before the richer list existed only carry top_offenders.
+        resources = metrics.heaviest_resources or [offender.to_dict() for offender in metrics.top_offenders]
         rows = [
             [
                 str(item.get("url") or "-"),
                 str(item.get("type") or "-").upper(),
                 self._format_bytes(item.get("bytes", 0)),
-                "Third-party" if item.get("third_party") else "First-party",
+                _PARTY_LABELS.get(item.get("third_party"), "-"),
+                script_loading_label(item),
             ]
-            for item in self._heaviest_resources
+            for item in resources
         ]
-        return rows or [["-", "-", "-", "-"]]
+        return rows or [["-"] * 5]
 
-    def _third_party_host_rows(self) -> list[list[str]]:
+    def _third_party_host_rows(self, metrics: PerformanceMetrics) -> list[list[str]]:
         rows = [
             [
                 str(item.get("host") or "-"),
@@ -1314,7 +1282,7 @@ class PerformanceTab(TableTab):
                 self._format_bytes(item.get("bytes", 0)),
                 ", ".join(str(kind) for kind in (item.get("types") or []) if kind) or "-",
             ]
-            for item in self._third_party_hosts
+            for item in metrics.third_party_hosts
         ]
         return rows or [["-", "-", "-", "-"]]
 
@@ -1331,7 +1299,7 @@ class PerformanceTab(TableTab):
             main_vp = self.view.viewport()
             if main_vp:
                 main_vp.update()
-            for extra_view in (self._offender_view, self._heaviest_view, self._third_party_hosts_view):
+            for extra_view in (self._heaviest_view, self._third_party_hosts_view):
                 extra_vp = extra_view.viewport() if extra_view else None
                 if extra_vp:
                     extra_vp.update()

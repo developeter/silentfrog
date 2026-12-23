@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urljoin, urlparse, urlunparse
+from urllib.parse import urlparse, urlunparse
 
 import aiohttp  # type: ignore[import]  # aiohttp stubs missing
 from aiohttp import ClientTimeout  # type: ignore[import]  # aiohttp stubs missing
 
+from .crawler_utils import document_base, resolve_url
 from .perf_guides import PerformanceContext, open_source_hints
 from .transport import open_crawl_session
+from .web_hosts import site_root
 
 _RESOURCE_FETCH_LIMIT = 20
 _RESOURCE_BYTES_TIMEOUT = 5
@@ -25,20 +28,26 @@ _RESOURCE_TYPE_ALIASES = {
     "stylesheet": "css",
 }
 _RESOURCE_BREAKDOWN_ORDER = ("html", "css", "js", "img", "font", "other")
-_WARNING_PAGE_BYTES = 1_500_000
-_CRITICAL_PAGE_BYTES = 2_000_000
-_WARNING_JS_BYTES = 350_000
-_CRITICAL_JS_BYTES = 700_000
+# Weight limits follow what the web ships (HTTP Archive, Web Almanac 2025): a warning
+# starts around the median page, a critical around the heaviest quarter.
+_WARNING_PAGE_BYTES = 2_500_000
+_CRITICAL_PAGE_BYTES = 4_500_000
+_WARNING_JS_BYTES = 700_000
+_CRITICAL_JS_BYTES = 1_300_000
+_CRITICAL_BLOCKING_JS_BYTES = 350_000
 _WARNING_CSS_BYTES = 120_000
 _CRITICAL_CSS_BYTES = 200_000
-_WARNING_IMAGE_BYTES = 600_000
-_CRITICAL_IMAGE_BYTES = 1_500_000
-_WARNING_REQUEST_COUNT = 25
-_CRITICAL_REQUEST_COUNT = 50
+_WARNING_IMAGE_BYTES = 1_000_000
+_CRITICAL_IMAGE_BYTES = 2_800_000
+_WARNING_HTML_BYTES = 800_000
+_GOOGLEBOT_HTML_BYTES = 2 * 1024 * 1024  # Googlebot stops here, on the uncompressed file
+_INFO_REQUEST_COUNT = 75
+_WARNING_REQUEST_COUNT = 125
 _WARNING_THIRD_PARTY_BYTES = 250_000
 _CRITICAL_THIRD_PARTY_BYTES = 600_000
-_WARNING_THIRD_PARTY_COUNT = 5
-_CRITICAL_THIRD_PARTY_COUNT = 12
+# Domains, not files: a site's own image CDN serves many files but is one dependency.
+_INFO_THIRD_PARTY_SITES = 5
+_WARNING_THIRD_PARTY_SITES = 15
 _HEAVIEST_RESOURCE_LIMIT = 15
 _THIRD_PARTY_HOST_LIMIT = 15
 _THIRD_PARTY_ISSUE_HOST_SAMPLE = 3
@@ -52,6 +61,7 @@ _RESOURCE_WEIGHT_RULES = {
         "warning_recommendation": "Review bundle size and defer non-critical scripts.",
         "critical_recommendation": "Reduce shipped JS, remove third-party bloat, and split non-critical logic.",
         "evidence_label": "Measured JavaScript weight is",
+        "typical": "the median page ships about 0.7 MB",
     },
     "css": {
         "issue_key": "css_weight",
@@ -62,6 +72,7 @@ _RESOURCE_WEIGHT_RULES = {
         "warning_recommendation": "Consolidate stylesheets and trim non-critical CSS.",
         "critical_recommendation": "Inline critical CSS and reduce stylesheet weight.",
         "evidence_label": "Measured CSS weight is",
+        "typical": "the median page ships about 80 KB",
     },
     "img": {
         "issue_key": "image_weight",
@@ -72,6 +83,7 @@ _RESOURCE_WEIGHT_RULES = {
         "warning_recommendation": "Compress large images and review responsive delivery.",
         "critical_recommendation": "Compress images, use next-gen formats, and reduce oversized assets.",
         "evidence_label": "Measured image weight is",
+        "typical": "the median home page ships about 1 MB",
     },
 }
 _PERFORMANCE_SUMMARY_TOOLTIP = (
@@ -88,7 +100,7 @@ _PERFORMANCE_SUMMARY_TOOLTIP = (
 )
 _PERFORMANCE_RESOURCE_TOOLTIP = (
     "<b>Resource breakdown</b><br/>"
-    "<b>Blocking JS</b>: synchronous scripts in source order that can delay rendering.<br/>"
+    "<b>Blocking JS</b>: external scripts in the page head without async or defer, which delay rendering.<br/>"
     "<b>Async/Deferred JS</b>: scripts that are explicitly non-blocking in source.<br/>"
     "<b>CSS / JS / Images / Fonts</b>: measured or inferred bytes by resource type from the HTML source and follow-up fetches.<br/>"
     "Best practice: minimize render-blocking JavaScript, keep CSS lean, compress images, and avoid unnecessary font cost."
@@ -97,17 +109,22 @@ _PERFORMANCE_HEAVIEST_RESOURCES_TOOLTIP = (
     "<b>Heaviest resources</b><br/>"
     "The individual resources contributing the most measured bytes to this page, across all types.<br/>"
     "<b>1st/3rd party</b>: a resource is third-party when it is served from a host whose registrable "
-    "domain (the last two labels, e.g. example.com) differs from the audited page's own domain.<br/>"
+    "domain (e.g. example.com or example.co.uk) differs from the audited page's own domain.<br/>"
     "Best practice: fix the resources at the top of this list first — they move the total page weight the most."
 )
 _PERFORMANCE_THIRD_PARTY_HOSTS_TOOLTIP = (
     "<b>Third-party by host</b><br/>"
     "Third-party resources grouped by the external host that served them, sorted by total bytes.<br/>"
-    "<b>Third-party</b>: a host whose registrable domain (the last two labels, e.g. example.com) differs "
+    "<b>Third-party</b>: a host whose registrable domain (e.g. example.com or example.co.uk) differs "
     "from the audited page's own domain.<br/>"
     "Best practice: keep only third-party hosts with clear business value and drop or lazy-load the rest."
 )
 _PERFORMANCE_ISSUE_TOOLTIPS = {
+    "html_weight": (
+        "<b>HTML size</b><br/>"
+        "Googlebot reads only the first 2 MB of an HTML file, uncompressed. Links and text after that are ignored.<br/>"
+        "Best practice: keep large scripts, styles and data out of the HTML."
+    ),
     "page_weight": (
         "<b>Total page weight</b><br/>"
         "Flags when the combined document and resource payload is too heavy for a fast SEO-friendly page.<br/>"
@@ -115,7 +132,7 @@ _PERFORMANCE_ISSUE_TOOLTIPS = {
     ),
     "blocking_js": (
         "<b>Blocking JavaScript</b><br/>"
-        "Flags synchronous scripts that can delay rendering for users and crawlers.<br/>"
+        "Flags external scripts in the page head without async or defer: rendering waits for them.<br/>"
         "Best practice: defer or async non-critical scripts and reduce blocking JS bytes."
     ),
     "js_weight": (
@@ -146,6 +163,13 @@ _PERFORMANCE_ISSUE_TOOLTIPS = {
 }
 
 
+INLINE_SCRIPT_LABEL = "(inline script)"
+# Anything else in a <script> (JSON-LD, templates, import maps) is data, never executed.
+_JS_TYPES = frozenset(
+    {"", "module", "text/javascript", "application/javascript", "application/x-javascript", "text/ecmascript"}
+)
+
+
 @dataclass
 class _PerformanceCollectionState:
     base_url: str
@@ -154,33 +178,22 @@ class _PerformanceCollectionState:
     resource_entries: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     script_stats: dict[str, dict[str, int]] = field(default_factory=dict)
     script_entry_map: dict[str, dict[str, Any]] = field(default_factory=dict)
+    lazy_urls: set[str] = field(default_factory=set)
 
 
 def _normalize_resource_type(resource_type: str) -> str:
     return _RESOURCE_TYPE_ALIASES.get(resource_type.strip().lower(), "other")
 
 
-def _host_root(raw_url: str) -> str:
-    host = (urlparse(raw_url).hostname or "").strip().lower()
-    if not host or host == "localhost":
-        return host
-    if host.replace(".", "").isdigit():
-        return host
-    labels = [label for label in host.split(".") if label]
-    if len(labels) < 2:
-        return host
-    return ".".join(labels[-2:])
-
-
 def _is_third_party_resource(base_url: str, resource_url: str) -> bool:
-    return bool(resource_url) and _host_root(base_url) != _host_root(resource_url)
+    return bool(resource_url) and site_root(base_url) != site_root(resource_url)
 
 
 def _resource_is_third_party(base_url: str, resource_url: str) -> bool:
     """Like ``_is_third_party_resource`` but safe on non-fetchable URLs.
 
     Placeholders such as ``(inline script)`` or a truncated data: URI label
-    have no real host, so ``_host_root`` would read them as always
+    have no real host, so ``site_root`` would read them as always
     different from the page's host. Restricting the check to http(s) URLs
     avoids flagging those as false third-party hits.
     """
@@ -228,6 +241,7 @@ def _build_performance_summary(
         "total_resource_count": total_resource_count,
         "third_party_bytes": sum(third_party_urls.values()),
         "third_party_count": len(third_party_urls),
+        "third_party_site_count": len({site_root(url) for url in third_party_urls}),
     }
 
 
@@ -238,6 +252,7 @@ def _build_performance_issues(
     third_party_hosts: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     issue_builders = (
+        _html_weight_issue(summary),
         _page_weight_issue(summary),
         _blocking_js_issue(script_stats),
         *(_resource_weight_issue(resource_key, resources) for resource_key in ("js", "css", "img")),
@@ -265,6 +280,35 @@ def _threshold_severity(value: int, warning_threshold: int, critical_threshold: 
     return None
 
 
+def _count_severity(count: int, info_threshold: int, warning_threshold: int) -> str | None:
+    """Counts hint at overhead, bytes prove it, so a count alone is never critical."""
+    level = _threshold_severity(count, info_threshold, warning_threshold)
+    return {"warning": "info", "critical": "warning"}.get(level or "")
+
+
+def _size_text(num_bytes: int, template: str) -> str:
+    """Empty when nothing was measured: "0 B" would read as a measurement."""
+    return template.format(_format_bytes(num_bytes)) if num_bytes > 0 else ""
+
+
+def _html_weight_issue(summary: dict[str, int]) -> dict[str, str] | None:
+    html_bytes = summary["transfer_size"]
+    severity = _threshold_severity(html_bytes, _WARNING_HTML_BYTES, _GOOGLEBOT_HTML_BYTES)
+    if severity is None:
+        return None
+    messages = {
+        "warning": "The HTML file is unusually large.",
+        "critical": "Google reads only the first 2 MB of this HTML file.",
+    }
+    return _issue(
+        "html_weight",
+        severity,
+        messages[severity],
+        f"The HTML is {_format_bytes(html_bytes)} uncompressed; Googlebot stops at 2 MB.",
+        "Move inline scripts, styles, data and images to separate files, and keep the main content near the top.",
+    )
+
+
 def _page_weight_issue(summary: dict[str, int]) -> dict[str, str] | None:
     total_page_bytes = summary["total_page_bytes"]
     severity = _threshold_severity(total_page_bytes, _WARNING_PAGE_BYTES, _CRITICAL_PAGE_BYTES)
@@ -272,7 +316,7 @@ def _page_weight_issue(summary: dict[str, int]) -> dict[str, str] | None:
         return None
     messages = {
         "warning": (
-            "Total page weight is above the recommended range.",
+            "The page is heavier than the typical web page.",
             "Trim heavy resources before they affect crawl efficiency and user load time.",
         ),
         "critical": (
@@ -285,7 +329,7 @@ def _page_weight_issue(summary: dict[str, int]) -> dict[str, str] | None:
         "page_weight",
         severity,
         message,
-        f"Measured page weight is {_format_bytes(total_page_bytes)}.",
+        f"Measured page weight is {_format_bytes(total_page_bytes)}; the median page weighs about 2.4 MB.",
         recommendation,
     )
 
@@ -295,12 +339,12 @@ def _blocking_js_issue(script_stats: dict[str, dict[str, int]]) -> dict[str, str
     if blocking_count <= 0:
         return None
     blocking_bytes = script_stats["blocking"]["bytes"]
-    severity = "critical" if blocking_bytes >= _WARNING_JS_BYTES else "warning"
+    severity = "critical" if blocking_bytes >= _CRITICAL_BLOCKING_JS_BYTES else "warning"
     return _issue(
         "blocking_js",
         severity,
         "Blocking JavaScript was detected in the page source.",
-        f"{blocking_count} blocking script(s), {_format_bytes(blocking_bytes)} total.",
+        f"{blocking_count} blocking script(s){_size_text(blocking_bytes, ', {} total')}.",
         "Move non-critical scripts to defer/async and reduce blocking script weight.",
     )
 
@@ -315,23 +359,23 @@ def _resource_weight_issue(resource_key: str, resources: dict[str, dict[str, int
         str(rule["issue_key"]),
         severity,
         str(rule[f"{severity}_message"]),
-        f"{rule['evidence_label']} {_format_bytes(resource_bytes)}.",
+        f"{rule['evidence_label']} {_format_bytes(resource_bytes)}; {rule['typical']}.",
         str(rule[f"{severity}_recommendation"]),
     )
 
 
 def _request_count_issue(summary: dict[str, int]) -> dict[str, str] | None:
-    total_resources = summary["total_resource_count"]
-    severity = _threshold_severity(total_resources, _WARNING_REQUEST_COUNT, _CRITICAL_REQUEST_COUNT)
+    requests = summary["request_count"]
+    severity = _count_severity(requests, _INFO_REQUEST_COUNT, _WARNING_REQUEST_COUNT)
     if severity is None:
         return None
     messages = {
-        "warning": (
-            "The page loads many resources.",
+        "info": (
+            "The page requests more files than the typical web page.",
             "Review request count and consolidate static assets where practical.",
         ),
-        "critical": (
-            "The page loads a very high number of resources.",
+        "warning": (
+            "The page requests a very high number of files.",
             "Reduce request count by bundling or removing non-critical assets.",
         ),
     }
@@ -340,43 +384,52 @@ def _request_count_issue(summary: dict[str, int]) -> dict[str, str] | None:
         "request_count",
         severity,
         message,
-        f"{total_resources} resources were detected.",
+        f"{requests} files are requested while the page loads, lazy images excluded; the median page needs about 75.",
         recommendation,
     )
 
 
-def _third_party_evidence(count: int, total_bytes: int, hosts: list[dict[str, Any]]) -> str:
-    base = f"{count} third-party resource(s), {_format_bytes(total_bytes)} total."
+def _third_party_evidence(summary: dict[str, int], hosts: list[dict[str, Any]]) -> str:
+    total_bytes = summary["third_party_bytes"]
+    base = (
+        f"{summary['third_party_count']} third-party resource(s) from {summary['third_party_site_count']} domain(s)"
+        f"{_size_text(total_bytes, ', {} total')}."
+    )
     top_hosts = hosts[:_THIRD_PARTY_ISSUE_HOST_SAMPLE]
     if not top_hosts:
         return base
-    named = ", ".join(f"{host['host']} ({_format_bytes(host['bytes'])})" for host in top_hosts)
-    return f"{base} Heaviest hosts: {named}."
+    named = ", ".join(f"{host['host']}{_size_text(host['bytes'], ' ({})')}" for host in top_hosts)
+    return f"{base} {'Heaviest hosts' if total_bytes > 0 else 'Hosts include'}: {named}."
+
+
+_THIRD_PARTY_MESSAGES = {
+    "critical": (
+        "Third-party resources contribute significant weight.",
+        "Audit off-domain dependencies and remove low-value third-party assets.",
+    ),
+    "warning": (
+        "Third-party resources are adding noticeable overhead.",
+        "Reduce third-party dependencies and lazy-load what is not critical.",
+    ),
+    "info": (
+        "The page depends on several third-party domains.",
+        "Check that each one is still needed.",
+    ),
+}
 
 
 def _third_party_issue(summary: dict[str, int], third_party_hosts: list[dict[str, Any]]) -> dict[str, str] | None:
-    third_party_bytes = summary["third_party_bytes"]
-    third_party_count = summary["third_party_count"]
-    evidence = _third_party_evidence(third_party_count, third_party_bytes, third_party_hosts)
-    critical = third_party_bytes >= _CRITICAL_THIRD_PARTY_BYTES or third_party_count >= _CRITICAL_THIRD_PARTY_COUNT
-    if critical:
-        return _issue(
-            "third_party_weight",
-            "critical",
-            "Third-party resources contribute significant weight.",
-            evidence,
-            "Audit off-domain dependencies and remove low-value third-party assets.",
-        )
-    warning = third_party_bytes >= _WARNING_THIRD_PARTY_BYTES or third_party_count >= _WARNING_THIRD_PARTY_COUNT
-    if warning:
-        return _issue(
-            "third_party_weight",
-            "warning",
-            "Third-party resources are adding noticeable overhead.",
-            evidence,
-            "Reduce third-party dependencies and lazy-load what is not critical.",
-        )
-    return None
+    total_bytes = summary["third_party_bytes"]
+    found = {
+        _threshold_severity(total_bytes, _WARNING_THIRD_PARTY_BYTES, _CRITICAL_THIRD_PARTY_BYTES),
+        _count_severity(summary["third_party_site_count"], _INFO_THIRD_PARTY_SITES, _WARNING_THIRD_PARTY_SITES),
+    }
+    severity = next((level for level in _THIRD_PARTY_MESSAGES if level in found), None)
+    if severity is None:
+        return None
+    message, recommendation = _THIRD_PARTY_MESSAGES[severity]
+    evidence = _third_party_evidence(summary, third_party_hosts)
+    return _issue("third_party_weight", severity, message, evidence, recommendation)
 
 
 def _build_performance_summary_metadata(summary: dict[str, int], issues: list[dict[str, str]]) -> dict[str, int | str]:
@@ -413,6 +466,15 @@ def performance_heaviest_resources_tooltip() -> str:
 
 def performance_third_party_hosts_tooltip() -> str:
     return _PERFORMANCE_THIRD_PARTY_HOSTS_TOOLTIP
+
+
+def script_loading_label(resource: Mapping[str, Any]) -> str:
+    """How a script loads; other file types and older crawls have nothing to say."""
+    if str(resource.get("type", "")).lower() != "js" or "blocking" not in resource:
+        return "-"
+    if resource.get("url") == INLINE_SCRIPT_LABEL:
+        return "Inline"
+    return "Blocking" if resource["blocking"] else "Not blocking"
 
 
 def performance_issue_tooltip(issue_key: str) -> str:
@@ -457,8 +519,8 @@ def _register_resource(
     url = raw_url.strip()
     if not url or bucket not in state.resources:
         return
-    state.resources[bucket]["count"] += 1
     if url.startswith("data:"):
+        state.resources[bucket]["count"] += 1
         size_val = _data_uri_size(url)
         state.resources[bucket]["bytes"] += size_val
         entry = {
@@ -473,11 +535,14 @@ def _register_resource(
             state.script_stats[kind]["count"] += 1
             state.script_stats[kind]["bytes"] += size_val
         return
-    absolute = urljoin(state.base_url, url)
+    absolute = resolve_url(state.base_url, url)
     parsed = urlparse(absolute)
     if parsed.scheme not in {"http", "https"}:
         return
-    normalized = urlunparse(parsed)
+    normalized = urlunparse(parsed._replace(fragment=""))
+    if normalized in state.fetch_targets[bucket]:  # a browser downloads a repeated URL once
+        return
+    state.resources[bucket]["count"] += 1
     state.fetch_targets[bucket].append(normalized)
     entry = {
         "type": bucket.upper(),
@@ -499,10 +564,8 @@ def _register_inline_script(state: _PerformanceCollectionState, text: str) -> No
     inline_bytes = len(text.encode("utf-8"))
     state.resources["js"]["count"] += 1
     state.resources["js"]["bytes"] += inline_bytes
-    state.script_stats["blocking"]["count"] += 1
-    state.script_stats["blocking"]["bytes"] += inline_bytes
     state.resource_entries["js"].append(
-        {"type": "JS", "url": "(inline script)", "bytes": inline_bytes, "blocking": True}
+        {"type": "JS", "url": INLINE_SCRIPT_LABEL, "bytes": inline_bytes, "blocking": False}
     )
 
 
@@ -524,15 +587,28 @@ def _collect_link_resources(state: _PerformanceCollectionState, soup: Any) -> No
             _register_resource(state, "font", href)
 
 
+def _script_type(script: Any) -> str:
+    return str(script.get("type") or "").partition(";")[0].strip().lower()
+
+
+def _blocks_rendering(script: Any) -> bool:
+    """Same rule as Lighthouse: an external classic script in <head> without async or defer."""
+    if script.has_attr("async") or script.has_attr("defer") or _script_type(script) == "module":
+        return False
+    return script.find_parent("head") is not None
+
+
 def _collect_script_resources(state: _PerformanceCollectionState, soup: Any) -> None:
     for script in soup.find_all("script"):
+        if _script_type(script) not in _JS_TYPES or script.has_attr("nomodule"):
+            continue
         src = str(script.get("src") or "")
         if src:
             _register_resource(
                 state,
                 "js",
                 src,
-                blocking=not (script.has_attr("async") or script.has_attr("defer")),
+                blocking=_blocks_rendering(script),
             )
             continue
         _register_inline_script(state, script.string or "")
@@ -541,8 +617,18 @@ def _collect_script_resources(state: _PerformanceCollectionState, soup: Any) -> 
 def _collect_image_resources(state: _PerformanceCollectionState, soup: Any) -> None:
     for img in soup.find_all("img"):
         src = str(img.get("src") or "")
-        if src:
-            _register_resource(state, "img", src)
+        if not src:
+            continue
+        _register_resource(state, "img", src)
+        if str(img.get("loading") or "").strip().lower() == "lazy":
+            state.lazy_urls.add(resolve_url(state.base_url, src.strip()))
+
+
+def _request_count(state: _PerformanceCollectionState) -> int:
+    """Files fetched while the page loads: the HTML plus every external file that
+    is neither inline nor lazy."""
+    urls = (str(entry["url"]) for entries in state.resource_entries.values() for entry in entries)
+    return 1 + sum(url.startswith(("http://", "https://")) and url not in state.lazy_urls for url in urls)
 
 
 def _merge_remote_resource_sizes(
@@ -598,6 +684,7 @@ def _build_heaviest_resources(
                 "bytes": max(int(entry.get("bytes", 0) or 0), 0),
                 "type": str(entry.get("type", "")).strip(),
                 "third_party": _resource_is_third_party(base_url, url),
+                "blocking": bool(entry.get("blocking")),
             }
         )
     return heaviest
@@ -656,25 +743,25 @@ def _collect_opportunities(
     total_resource_bytes = sum(info.get("bytes", 0) for info in resources.values())
     total_page_weight = transfer_size + total_resource_bytes
 
-    if transfer_size > 800_000:
+    if transfer_size >= _WARNING_HTML_BYTES:
         _add_opportunity(
             opportunities,
             opportunity_details,
-            "Main document size exceeds 800 KB; consider compression or trimming inline data.",
-            "critical",
+            "Main document size exceeds 800 KB; trim inline scripts, styles and data.",
+            "warning",
         )
-    if total_page_weight > 2_000_000:
+    if total_page_weight >= _CRITICAL_PAGE_BYTES:
         _add_opportunity(
             opportunities,
             opportunity_details,
-            "Total page weight is above 2 MB; consider deferring or optimizing heavy assets.",
+            "Total page weight is above 4.5 MB; consider deferring or optimizing heavy assets.",
             "critical",
         )
     if resources["js"]["count"] > 20:
         _add_opportunity(
             opportunities,
             opportunity_details,
-            "More than 20 external scripts detected; bundle or defer non-critical JS.",
+            "More than 20 scripts detected; bundle or defer non-critical JS.",
             "warning",
         )
     if resources["css"]["count"] > 10:
@@ -693,7 +780,7 @@ def _collect_opportunities(
         )
 
     context = PerformanceContext(
-        transfer_size=transfer_size,
+        page_bytes=total_page_weight,
         css_count=resources["css"]["count"],
         js_count=resources["js"]["count"],
         img_count=resources["img"]["count"],
@@ -848,10 +935,11 @@ def _format_bytes(value: int | float) -> str:
 
 async def _collect_performance_metrics(response: Any, soup: Any, *, probe_resources: bool = True) -> dict[str, object]:
     transfer_size = len(response.body.encode("utf-8", errors="ignore"))
-    state = _new_collection_state(response.url)
-    _collect_link_resources(state, soup)
+    state = _new_collection_state(document_base(response.url, soup))
+    # Links last: a preload hint must not hide how the page really loads the file.
     _collect_script_resources(state, soup)
     _collect_image_resources(state, soup)
+    _collect_link_resources(state, soup)
 
     # H4: resource discovery from the HTML is local (always on); ``probe_resources``
     # gates only the follow-up HTTP fetches that size each remote resource.
@@ -867,6 +955,7 @@ async def _collect_performance_metrics(response: Any, soup: Any, *, probe_resour
     )
     resource_breakdown = _build_resource_breakdown(transfer_size, state.resources)
     summary = _build_performance_summary(response.url, transfer_size, state.resources, state.resource_entries)
+    summary["request_count"] = _request_count(state)
     heaviest_resources = _build_heaviest_resources(response.url, state.resource_entries)
     third_party_hosts = _build_third_party_hosts(response.url, state.resource_entries)
     issues = _build_performance_issues(state.resources, state.script_stats, summary, third_party_hosts)

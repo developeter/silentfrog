@@ -46,7 +46,7 @@ async def test_perf_metrics_counts_inline_only() -> None:
     assert metrics["summary"]["total_page_bytes"] >= metrics["transfer_size"]
     assert any(entry["type"] == "html" for entry in metrics["resource_breakdown"])
     scripts = metrics["scripts"]
-    assert scripts["blocking"]["count"] == 1
+    assert scripts["blocking"]["count"] == 0  # inline code is weighed, not waited for
     assert metrics["top_offenders"], "Expected at least the inline script as an offender"
 
 

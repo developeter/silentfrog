@@ -28,6 +28,7 @@ from ..image_diagnostics import (
 from ..indexability import build_indexability_rows
 from ..link_status import is_refused_link_status
 from ..meta_table import META_HEADERS, meta_row_statuses, shown_rows, with_expected_rows
+from ..perf_metrics import script_loading_label
 from ..serp_audit_view import serp_audit_rows
 from ..tech_extraction_view import SHEET_HEADERS, sheet_rows
 from .action_workbook import write_page_action_sheets
@@ -385,7 +386,7 @@ def _performance_offender_rows(performance: PerformanceMetrics) -> list[list[str
         [
             offender.resource_type.upper() or "-",
             offender.url or "-",
-            "Blocking" if offender.blocking else "Async",
+            script_loading_label(offender.to_dict()),
             f"{offender.bytes / 1024:.1f} KB",
         ]
         for offender in performance.top_offenders

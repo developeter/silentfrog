@@ -14,6 +14,7 @@ from ..crawl_types import CrawlPayload
 from ..hreflang_validator import HREFLANG_HEADERS
 from ..image_diagnostics import IMAGE_HEADERS, normalize_image_rows
 from ..indexability import build_indexability_rows
+from ..perf_metrics import script_loading_label
 from ..serp_audit_view import serp_audit_rows
 from ..site_crawl_types import SITE_CRAWL_HEADERS, SiteCrawlReport, SiteCrawlResult
 from ..tech_extraction_view import SHEET_HEADERS as _TECH_HEADERS
@@ -640,7 +641,7 @@ def _performance_offender_rows(url: str, payload: CrawlPayload) -> list[list[obj
             item.resource_type.upper(),
             item.url,
             f"{item.bytes} bytes",
-            "Blocking" if item.blocking else "Async",
+            script_loading_label(item.to_dict()),
         ]
         for item in payload.performance.top_offenders
     ]
