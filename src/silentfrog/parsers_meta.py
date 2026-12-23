@@ -765,29 +765,32 @@ class AiAuditAgent:
     label: str
     token: str
     applies_google_search_controls: bool = False
+    training_only: bool = False  # blocking it does not affect search or AI answers
 
 
 _AI_AGENTS = (
-    AiAuditAgent("GPTBot", "gptbot"),
+    AiAuditAgent("GPTBot", "gptbot", training_only=True),
     AiAuditAgent("ChatGPT-User", "chatgpt-user"),
     AiAuditAgent("OAI-SearchBot", "oai-searchbot"),
-    AiAuditAgent("ClaudeBot", "claudebot"),
-    AiAuditAgent("anthropic-ai", "anthropic-ai"),
-    AiAuditAgent("Claude-Web", "claude-web"),
+    AiAuditAgent("ClaudeBot", "claudebot", training_only=True),
     AiAuditAgent("Claude-User", "claude-user"),
     AiAuditAgent("Claude-SearchBot", "claude-searchbot"),
     AiAuditAgent("PerplexityBot", "perplexitybot"),
     AiAuditAgent("Perplexity-User", "perplexity-user"),
+    AiAuditAgent("MistralAI-Index", "mistralai-index"),
     AiAuditAgent("Googlebot", "googlebot", applies_google_search_controls=True),
-    AiAuditAgent("Google-Extended", "google-extended"),
-    AiAuditAgent("Applebot-Extended", "applebot-extended"),
-    AiAuditAgent("Amazonbot", "amazonbot"),
-    AiAuditAgent("Bytespider", "bytespider"),
-    AiAuditAgent("CCBot", "ccbot"),
-    AiAuditAgent("Meta-ExternalAgent", "meta-externalagent"),
+    AiAuditAgent("Google-Extended", "google-extended", training_only=True),
+    AiAuditAgent("Applebot-Extended", "applebot-extended", training_only=True),
+    AiAuditAgent("Amazonbot", "amazonbot", training_only=True),
+    AiAuditAgent("Bytespider", "bytespider", training_only=True),
+    AiAuditAgent("CCBot", "ccbot", training_only=True),
+    AiAuditAgent("Meta-ExternalAgent", "meta-externalagent", training_only=True),
+    AiAuditAgent("Meta-WebIndexer", "meta-webindexer"),
     AiAuditAgent("DuckAssistBot", "duckassistbot"),
-    AiAuditAgent("cohere-ai", "cohere-ai"),
+    AiAuditAgent("cohere-ai", "cohere-ai", training_only=True),
 )
+
+TRAINING_ONLY_AGENT_TOKENS = frozenset(agent.token for agent in _AI_AGENTS if agent.training_only)
 
 _AI_NONSTANDARD_DIRECTIVES = {"noai", "noimageai"}
 _GOOGLE_SEARCH_CONTROLS = {"noindex", "nosnippet"}

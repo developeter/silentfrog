@@ -36,6 +36,7 @@ from .integrations.google.rich_results import RichResultsReport
 from .integrations.google.types import Ga4Metrics, GscMetrics
 from .integrations.semrush.checks import build_semrush_authority_checks
 from .integrations.semrush.types import SemrushMetrics
+from .parsers_meta import TRAINING_ONLY_AGENT_TOKENS
 from .perf_crux import CruxData
 from .perf_vitals import WebVitals, build_performance_checks
 from .render_diff import RenderDiff, build_render_diff_check
@@ -116,6 +117,8 @@ _AI_VISIBILITY_CHECK_TOOLTIPS = {
         "Checks whether the audited AI and search-facing agents can fetch the page URL.\n\n"
         "Best practice: allow the official user-agent tokens you want in robots.txt and avoid "
         "blocking them with conflicting path rules.\n\n"
+        "Crawlers that only collect training data (GPTBot, ClaudeBot, Google-Extended, CCBot and similar) are "
+        "listed separately: blocking them is a choice and does not remove the page from AI answers.\n\n"
         "Claude note: Anthropic's Claude web search appears to draw on Brave's index per reporting "
         "(TechCrunch, Mar 2025) — reported, not officially confirmed, and subject to change. If Claude "
         "citations matter, verify Brave indexing separately."
@@ -697,18 +700,22 @@ def _build_access_checks(ai_rows: list[list[str]]) -> list[AiVisibilityCheck]:
             )
         ]
 
-    blocked = [row[0] for row in ai_rows if len(row) > 5 and row[5] == "Blocked"]
+    all_blocked = [row for row in ai_rows if len(row) > 5 and row[5] == "Blocked"]
+    training_blocked = [row[0] for row in all_blocked if row[1] in TRAINING_ONLY_AGENT_TOKENS]
+    blocked = [row[0] for row in all_blocked if row[1] not in TRAINING_ONLY_AGENT_TOKENS]
     limited = [row[0] for row in ai_rows if len(row) > 5 and row[5] == "Limited"]
     allowed = [row[0] for row in ai_rows if len(row) > 5 and row[5] == "Allowed"]
     search_controls = [row[4] for row in ai_rows if len(row) > 4 and row[4] != "-"]
     nonstandard_directives = [row[3] for row in ai_rows if len(row) > 3 and row[3] != "-"]
-    status = "good" if not blocked and not limited else "warning"
-    status = "critical" if blocked else status
-    details = (
-        f"Allowed: {', '.join(allowed) or '-'}; "
-        f"Limited: {', '.join(limited) or '-'}; "
-        f"Blocked: {', '.join(blocked) or '-'}."
+    levels = ((blocked, "critical"), (limited, "warning"), (training_blocked, "info"))
+    status = next((level for agents, level in levels if agents), "good")
+    groups = (
+        ("Blocked", blocked),
+        ("Limited", limited),
+        ("Blocked, training only", training_blocked),
+        ("Allowed", allowed),
     )
+    details = "; ".join(f"{label}: {', '.join(agents)}" for label, agents in groups if agents) + "."
     access_check = _check(
         "Access",
         "Audited AI and search agents can access the page",

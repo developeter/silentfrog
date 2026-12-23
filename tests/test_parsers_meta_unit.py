@@ -120,12 +120,11 @@ def test_ai_agents_matrix_covers_named_engines() -> None:
         "chatgpt-user",
         "oai-searchbot",
         "claudebot",
-        "anthropic-ai",
-        "claude-web",
         "claude-user",
         "claude-searchbot",
         "perplexitybot",
         "perplexity-user",
+        "mistralai-index",
         "googlebot",
         "google-extended",
         "applebot-extended",
@@ -133,9 +132,12 @@ def test_ai_agents_matrix_covers_named_engines() -> None:
         "bytespider",
         "ccbot",
         "meta-externalagent",
+        "meta-webindexer",
         "duckassistbot",
         "cohere-ai",
     }
+    # Anthropic documents three crawlers; these two are gone, so blocking them blocks nobody.
+    assert tokens.isdisjoint({"anthropic-ai", "claude-web"})
     missing = expected - tokens
     assert missing == set(), f"missing AI agent tokens: {missing}"
 

@@ -246,8 +246,8 @@ def test_ai_visibility_analyzer_marks_blocked_access_as_weak() -> None:
                     "Blocked by robots.txt: /private; Nonstandard directives detected: noai",
                 ],
                 [
-                    "Google-Extended",
-                    "google-extended",
+                    "PerplexityBot",
+                    "perplexitybot",
                     "No",
                     "noai",
                     "-",

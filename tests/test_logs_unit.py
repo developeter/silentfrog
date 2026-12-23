@@ -94,6 +94,18 @@ def test_classify_bot_kinds() -> None:
     assert classify_bot("") is None
 
 
+def test_newer_vendor_agents_are_told_apart() -> None:
+    kinds = {
+        "Amazonbot/0.1": "ai_training",
+        "Amzn-SearchBot/0.1": "ai_search",
+        "Amzn-User/0.1": "ai_assistant",
+        "MistralAI-Index/1.0": "ai_search",
+        "meta-webindexer/1.1": "ai_search",
+    }
+    found = {agent: classify_bot(f"Mozilla/5.0 (compatible; {agent})") for agent in kinds}
+    assert {agent: match.kind for agent, match in found.items() if match} == kinds
+
+
 def test_classify_bot_specificity_pairs() -> None:
     # Each pair: the more specific label must win over its shorter cousin.
     cases = [

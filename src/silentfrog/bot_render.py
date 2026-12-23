@@ -25,6 +25,7 @@ import threading
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .bot_challenge import is_bot_challenge
 from .crawl_types import AiVisibilityCheck
 from .parsers_meta import _AI_AGENTS
 from .render_diff import compute_render_diff
@@ -34,14 +35,15 @@ _CHROME_SUFFIX = "AppleWebKit/537.36 (KHTML, like Gecko)"
 # token -> full user-agent string. Keys MUST stay in lockstep with
 # ``parsers_meta._AI_AGENTS`` (guard test pins the parity).
 BOT_USER_AGENTS: dict[str, str] = {
-    "gptbot": f"Mozilla/5.0 {_CHROME_SUFFIX}; compatible; GPTBot/1.2; +https://openai.com/gptbot",
+    "gptbot": f"Mozilla/5.0 {_CHROME_SUFFIX}; compatible; GPTBot/1.4; +https://openai.com/gptbot",
     "chatgpt-user": f"Mozilla/5.0 {_CHROME_SUFFIX}; compatible; ChatGPT-User/1.0; +https://openai.com/bot",
-    "oai-searchbot": f"Mozilla/5.0 {_CHROME_SUFFIX}; compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot",
+    "oai-searchbot": (
+        f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) {_CHROME_SUFFIX} Chrome/131.0.0.0 Safari/537.36; "
+        "compatible; OAI-SearchBot/1.4; +https://openai.com/searchbot"
+    ),
     "claudebot": (
         "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"
     ),
-    "anthropic-ai": "Mozilla/5.0 (compatible; anthropic-ai/1.0; +https://www.anthropic.com)",
-    "claude-web": "Mozilla/5.0 (compatible; Claude-Web/1.0; +https://www.anthropic.com)",
     "claude-user": (
         "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)"
     ),
@@ -49,13 +51,11 @@ BOT_USER_AGENTS: dict[str, str] = {
         "Mozilla/5.0 AppleWebKit/537.36 "
         "(KHTML, like Gecko; compatible; Claude-SearchBot/1.0; +Claude-SearchBot@anthropic.com)"
     ),
-    "perplexitybot": (
+    "perplexitybot": "Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)",
+    "perplexity-user": "Mozilla/5.0 (compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)",
+    "mistralai-index": (
         "Mozilla/5.0 AppleWebKit/537.36 "
-        "(KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"
-    ),
-    "perplexity-user": (
-        "Mozilla/5.0 AppleWebKit/537.36 "
-        "(KHTML, like Gecko; compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)"
+        "(KHTML, like Gecko; compatible; MistralAI-Index/1.0; +https://docs.mistral.ai/robots)"
     ),
     "googlebot": (
         "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; "
@@ -64,8 +64,7 @@ BOT_USER_AGENTS: dict[str, str] = {
     "google-extended": "Mozilla/5.0 (compatible; Google-Extended)",
     "applebot-extended": "Mozilla/5.0 (compatible; Applebot-Extended)",
     "amazonbot": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_1) AppleWebKit/600.2.5 (KHTML, like Gecko) "
-        "Version/8.0.2 Safari/600.2.5 (Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot)"
+        "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1) Chrome/125.0.0.0 Safari/537.36"
     ),
     "bytespider": (
         "Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -73,6 +72,7 @@ BOT_USER_AGENTS: dict[str, str] = {
     ),
     "ccbot": "CCBot/2.0 (https://commoncrawl.org/faq/)",
     "meta-externalagent": "meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)",
+    "meta-webindexer": "meta-webindexer/1.1",
     "duckassistbot": "Mozilla/5.0 (compatible; DuckAssistBot/1.1; +http://duckduckgo.com/duckassistbot.html)",
     "cohere-ai": "Mozilla/5.0 (compatible; cohere-ai/1.0)",
 }
@@ -164,6 +164,8 @@ def _diff_entry(baseline_html: str, rendered_html: str, error: str, http_status:
         return _problem_entry(f"Render failed: {error}")
     if http_status >= 400:
         return _problem_entry(f"Bot received HTTP {http_status} (blocked or challenged), not the page.")
+    if is_bot_challenge({}, rendered_html):
+        return _problem_entry("Bot received an anti-bot page, not the page.")
     return _two_sided_diff(baseline_html, rendered_html)
 
 
@@ -218,28 +220,40 @@ def _divergent_tokens(bots: Mapping[str, Mapping[str, Any]]) -> list[str]:
     return sorted(token for token, status in statuses.items() if status != "good")
 
 
+_AGENT_LABELS = {agent.token: agent.label for agent in _AI_AGENTS}
+
+
+def _labels(tokens: Sequence[str]) -> str:
+    return ", ".join(_AGENT_LABELS.get(token, token) for token in tokens)
+
+
+def _problem_details(failed: Sequence[str], divergent: Sequence[str], total: int) -> str:
+    parts = [
+        (failed, f"Blocked or failed to render for {len(failed)} of {total} bots: {_labels(failed)}."),
+        (divergent, f"Different content for {len(divergent)} of {total} bots: {_labels(divergent)}."),
+    ]
+    return " ".join(text for tokens, text in parts if tokens)
+
+
 def build_bot_render_check(payload: Mapping[str, Any] | None) -> AiVisibilityCheck | None:
     """Summary Access check — ``None`` (not emitted) when the feature is off."""
     if not isinstance(payload, Mapping) or not payload.get("measured"):
         return None
     bots = payload.get("bots")
     bots_map = bots if isinstance(bots, Mapping) else {}
-    divergent = _divergent_tokens(bots_map)
     failed = sorted(
         token
         for token, entry in bots_map.items()
         if isinstance(entry, Mapping) and str(entry.get("reason", "")).startswith(_PROBLEM_REASON_PREFIXES)
     )
-    problem_tokens = sorted(set(divergent) | set(failed))
-    if problem_tokens:
+    # A blocked bot says nothing about what the others were served.
+    divergent = _divergent_tokens({token: entry for token, entry in bots_map.items() if token not in failed})
+    if failed or divergent:
         return AiVisibilityCheck(
             area="Access",
             check=_CHECK_TITLE,
             status="warning",
-            details=(
-                f"{len(problem_tokens)} of {len(bots_map)} bots were blocked, failed to render or "
-                f"received a different view than the rest: {', '.join(problem_tokens)}."
-            ),
+            details=_problem_details(failed, divergent, len(bots_map)),
             recommendation=_CHECK_RECOMMENDATION,
             key="access_bot_render",
         )
