@@ -1116,6 +1116,41 @@ def test_seo_window_reveals_tabs_after_data(qtbot):
     assert win.recap_tab.count_text(IssueSeverity.CRITICAL) == "Critical: 0"
 
 
+@pytest.mark.parametrize("outcome", ["data", "error"])
+def test_analyze_hops_the_frog_until_the_crawl_settles(qtbot, monkeypatch, outcome) -> None:
+    monkeypatch.setattr("silentfrog.seo_gui.run_crawl", lambda *_a, **_k: None)
+    monkeypatch.setattr(WebpageSeoWindow, "_remember_url", lambda *_a: None)  # keep QSettings clean
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *_a, **_k: None)
+    win = WebpageSeoWindow()
+    qtbot.addWidget(win)
+    assert not win._busy_frog.isVisibleTo(win)
+
+    win.url_edit.setEditText("https://example.com/")
+    win._start_analysis()
+    assert win._busy_frog.isVisibleTo(win) and win._busy_frog.is_running()
+
+    if outcome == "data":
+        win.dataReady.emit(_sample_payload().to_mapping())
+    else:
+        win.errorSig.emit("boom")
+    assert not win._busy_frog.isVisibleTo(win) and not win._busy_frog.is_running()
+
+
+def test_crawl_error_stops_the_frog_before_the_modal_opens(qtbot, monkeypatch) -> None:
+    monkeypatch.setattr("silentfrog.seo_gui.run_crawl", lambda *_a, **_k: None)
+    monkeypatch.setattr(WebpageSeoWindow, "_remember_url", lambda *_a: None)  # keep QSettings clean
+    win = WebpageSeoWindow()
+    qtbot.addWidget(win)
+    seen: list[bool] = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *_a, **_k: seen.append(win._busy_frog.is_running()))
+    win.url_edit.setEditText("https://example.com/")
+    win._start_analysis()
+
+    win.errorSig.emit("boom")
+
+    assert seen == [False]
+
+
 def test_recap_issue_activation_opens_matching_detail_tab(qtbot) -> None:
     win = WebpageSeoWindow()
     qtbot.addWidget(win)

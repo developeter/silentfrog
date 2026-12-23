@@ -19,6 +19,7 @@ from .crawl_options import CrawlOptions, active_checks_tooltip, crawl_settings_s
 from .crawl_prefs import load_opt_in_options, save_opt_in_options
 from .crawl_types import CrawlPayload
 from .exporters import export_page_analysis, export_page_for_llm, write_llm_export
+from .pixel_frog import PixelFrog
 from .settings_dialog import CrawlSettingsDialog
 from .tab_buckets import RECAP_SOURCE_TABS, TabEntry, build_bucketed_tabs
 from .tabs import (
@@ -396,6 +397,10 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         )
         self._intro_crawl_hint = "Hang tight while Silentfrog crawls the page."
 
+        self._busy_frog = PixelFrog(pixel_size=5)
+        self._busy_frog.setVisible(False)
+        wrapper.addWidget(self._busy_frog, 0, QtCore.Qt.AlignmentFlag.AlignHCenter)
+
         self._intro_title = QtWidgets.QLabel(self._intro_default_title)
         self._intro_title.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         wrapper.addWidget(self._intro_title)
@@ -447,10 +452,13 @@ class WebpageSeoWindow(QtWidgets.QWidget):
     def _set_intro_state(self, crawling: bool) -> None:
         if not hasattr(self, "_intro_title"):
             return
+        self._busy_frog.setVisible(crawling)
         if crawling:
+            self._busy_frog.start()
             self._intro_title.setText("Crawling...")
             self._intro_hint.setText(self._intro_crawl_hint)
         else:
+            self._busy_frog.stop()
             self._intro_title.setText(self._intro_default_title)
             self._intro_hint.setText(self._intro_default_hint)
 
