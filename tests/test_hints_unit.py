@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from silentfrog.ai_visibility import _AI_VISIBILITY_CHECK_TOOLTIPS
 from silentfrog.audit_issues import AuditIssue, IssueCategory, IssueSeverity
 from silentfrog.hints import build_hints
+from silentfrog.issue_model import health_score
+from silentfrog.issue_titles import issue_title
+from silentfrog.perf_metrics import _PERFORMANCE_ISSUE_TOOLTIPS
 
 
 def _issue(issue_id: str, severity: IssueSeverity, url: str, category=IssueCategory.META) -> AuditIssue:
@@ -68,3 +72,64 @@ def test_headline_scales_with_page_count() -> None:
     single = build_hints([_issue("meta.title_missing", IssueSeverity.WARNING, "")])[0]
     assert single.affected_urls == 1
     assert single.headline() == single.title
+
+
+def test_a_group_is_titled_by_the_problem_not_by_one_page() -> None:
+    def weak(url: str, words: int) -> AuditIssue:
+        reason = f"Word count: {words}; Intro: missing"
+        return AuditIssue(
+            "ai_geo.topic_depth", IssueCategory.AI_GEO, IssueSeverity.WARNING, "AI", reason, "Fix.", (), url
+        )
+
+    single = build_hints([weak("https://e.com/a", 12)])[0]
+    group = build_hints([weak("https://e.com/a", 12), weak("https://e.com/b", 90)])[0]
+
+    assert group.headline() == "Content is too short to answer a question — 2 pages"
+    assert group.detail == ""
+    assert single.title == group.title
+    assert single.detail == "Word count: 12; Intro: missing"
+
+
+def test_every_ai_check_has_a_title_of_its_own() -> None:
+    untitled = [key for key in _AI_VISIBILITY_CHECK_TOOLTIPS if issue_title(f"ai_geo.{key}", "?") == "?"]
+    assert untitled == []
+
+
+def test_unregistered_titles_drop_the_per_page_count() -> None:
+    assert issue_title("accessibility.label", "Inputs need labels (4 element(s) affected).") == "Inputs need labels"
+
+
+def test_defects_rank_above_heuristics_of_the_same_severity() -> None:
+    def on_pages(issue_id: str, severity: IssueSeverity, category: IssueCategory, count: int) -> list[AuditIssue]:
+        return [_issue(issue_id, severity, f"https://e.com/{n}", category) for n in range(count)]
+
+    issues = [
+        *on_pages("ai_geo.eeat_author_bio", IssueSeverity.WARNING, IssueCategory.AI_GEO, 50),
+        *on_pages("links.bad_status", IssueSeverity.WARNING, IssueCategory.LINKS, 1),
+        *on_pages("ai_geo.access_agents", IssueSeverity.CRITICAL, IssueCategory.AI_GEO, 1),
+        *on_pages("links.orphan_page", IssueSeverity.INFO, IssueCategory.LINKS, 50),
+    ]
+    assert [hint.issue_id for hint in build_hints(issues)] == [
+        "ai_geo.access_agents",
+        "links.bad_status",
+        "ai_geo.eeat_author_bio",
+        "links.orphan_page",
+    ]
+
+
+def test_health_score_is_an_average_so_crawl_size_does_not_move_it() -> None:
+    def broken(count: int) -> list[AuditIssue]:
+        return [_issue("x", IssueSeverity.CRITICAL, f"https://e.com/{n}") for n in range(count)]
+
+    assert health_score([], 10) == 100
+    assert health_score(broken(1), 10) == health_score(broken(100), 1000) == 96
+    assert health_score([], 0) == 0
+    many_on_one_page = [_issue(f"i{n}", IssueSeverity.CRITICAL, "https://e.com/") for n in range(9)]
+    assert health_score(many_on_one_page, 2) == 50  # a page cannot lose more than its 100 points
+    heuristic = _issue("ai_geo.x", IssueSeverity.CRITICAL, "https://e.com/", IssueCategory.AI_GEO)
+    assert health_score([heuristic], 1) == 99
+
+
+def test_performance_titles_do_not_depend_on_the_severity_of_one_page() -> None:
+    untitled = [key for key in _PERFORMANCE_ISSUE_TOOLTIPS if issue_title(f"performance.{key}", "?") == "?"]
+    assert untitled == []

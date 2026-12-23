@@ -5,6 +5,33 @@ from collections.abc import Sequence
 from qtpy import QtCore
 from qtpy.QtCore import Qt
 
+_SIZE_UNITS = {
+    "b": 1,
+    "kb": 1_024,
+    "mb": 1_048_576,
+    "gb": 1_073_741_824,
+    "kib": 1_024,
+    "mib": 1_048_576,
+    "gib": 1_073_741_824,
+}
+
+
+def _number(text: str) -> float | None:
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _sort_key(cell: object) -> tuple[int, float | str]:
+    """Numbers and sizes ("1.5 MB") by value, before text in alphabetical order."""
+    text = str(cell).strip().lower()
+    amount, _, unit = text.partition(" ")
+    number = _number(amount if unit in _SIZE_UNITS else text)
+    if number is None:
+        return (1, text)
+    return (0, number * _SIZE_UNITS.get(unit, 1))
+
 
 class _BaseModel(QtCore.QAbstractTableModel):
     HEADERS: list[str] = []
@@ -39,58 +66,26 @@ class _BaseModel(QtCore.QAbstractTableModel):
             return self.HEADERS[section]
         return None
 
-    def _after_sort(self) -> None:
-        return None
+    def _reorder(self, order: Sequence[int]) -> None:
+        """Apply a row permutation. Models with data parallel to the rows extend this."""
+        self._rows = [self._rows[index] for index in order]
 
     def sort(
         self,
         column: int,
         order: QtCore.Qt.SortOrder = QtCore.Qt.SortOrder.AscendingOrder,
     ) -> None:
-        def _size_to_bytes(text: str) -> float | None:
-            units = {
-                "b": 1,
-                "kb": 1_024,
-                "mb": 1_048_576,
-                "gb": 1_073_741_824,
-                "kib": 1_024,
-                "mib": 1_048_576,
-                "gib": 1_073_741_824,
-            }
-            parts = text.lower().split()
-            if len(parts) != 2:
-                return None
-            try:
-                number = float(parts[0].replace(",", "."))
-            except ValueError:
-                return None
-            return number * units.get(parts[1], 1)
-
-        def _key(row: list[str]):
-            cell = row[column].strip()
-            size_value = _size_to_bytes(cell)
-            if size_value is not None:
-                return (0, size_value)
-            try:
-                numeric_value = float(cell)
-            except ValueError:
-                try:
-                    numeric_value = float(cell.replace(",", "."))
-                except ValueError:
-                    numeric_value = None
-            else:
-                return (0, numeric_value)
-            if numeric_value is not None:
-                return (0, numeric_value)
-            return (1, cell.lower())
-
+        if column < 0:  # Qt's "no sort column": keep the order the rows were built in
+            return
         try:
             self.layoutAboutToBeChanged.emit()
-            self._rows.sort(
-                key=_key,
-                reverse=(order == QtCore.Qt.SortOrder.DescendingOrder),
+            self._reorder(
+                sorted(
+                    range(len(self._rows)),
+                    key=lambda index: _sort_key(self._rows[index][column]),
+                    reverse=(order == QtCore.Qt.SortOrder.DescendingOrder),
+                )
             )
-            self._after_sort()
         finally:
             self.layoutChanged.emit()
 

@@ -32,6 +32,12 @@ def test_keywords_density_flags_and_positions() -> None:
     assert hello_entry["in_description"] is True
 
 
+def test_density_is_the_share_of_all_words_on_the_page() -> None:
+    text = "the frog and the pond and the frog of it"  # 10 words, "frog" twice
+    entry = _extract_keywords(BeautifulSoup(text, "html.parser"), text)[0]
+    assert (entry["term"], entry["density"]) == ("frog", 20.0)
+
+
 def test_keywords_ignore_numbers_and_digits() -> None:
     # Confirms tokens containing digits are dropped from keyword extraction.
     html = "<html><body>abc 123 abc1 abc two2 three</body></html>"

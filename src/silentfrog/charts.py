@@ -27,12 +27,23 @@ def bin_scores(scores: list[int], width: int = 20) -> dict[str, int]:
     Bands are lower-bound inclusive; the final band absorbs a perfect 100.
     """
     lows = list(range(0, 100, width))
-    labels = [f"{low}-{min(100, low + width)}" for low in lows]
+    labels = [f"{low}-{low + width - 1 if low + width < 100 else 100}" for low in lows]
     counts = dict.fromkeys(labels, 0)
     for score in scores:
         clamped = max(0, min(100, score))
         counts[labels[min(len(lows) - 1, clamped // width)]] += 1
     return counts
+
+
+def axis_ticks(labels: list[str], limit: int = 4) -> list[tuple[int, str]]:
+    """``(position, label)`` pairs that fit under a narrow chart: a repeated label
+    (several runs on one day) is shown once, then at most ``limit`` are kept,
+    always including the first and the last."""
+    changes = [(index, label) for index, label in enumerate(labels) if index == 0 or label != labels[index - 1]]
+    if len(changes) <= limit:
+        return changes
+    last = len(changes) - 1
+    return [changes[round(step * last / (limit - 1))] for step in range(limit)]
 
 
 class DistributionChart(QtWidgets.QWidget):
@@ -75,24 +86,26 @@ class _TextDistribution(DistributionChart):
 
 
 class _PgDistribution(DistributionChart):  # pragma: no cover - needs the [charts] extra
-    """pyqtgraph bar chart used when the optional backend is installed."""
+    """Horizontal bars, so long category names never overlap."""
 
     def __init__(self, title: str, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self._plot = pg.PlotWidget(title=title)
+        self._plot = pg.PlotWidget(title=title, background=None)
         self._plot.setMenuEnabled(False)
         self._plot.setMouseEnabled(x=False, y=False)
+        self._plot.hideAxis("bottom")
+        self._plot.invertY(True)
         layout.addWidget(self._plot)
 
     def set_distribution(self, distribution: dict[str, int]) -> None:
         self._plot.clear()
-        labels = list(distribution)
-        xs = list(range(len(labels)))
-        heights = [distribution[label] for label in labels]
-        self._plot.addItem(pg.BarGraphItem(x=xs, height=heights, width=0.6, brush="#2ecc71"))
-        self._plot.getAxis("bottom").setTicks([list(zip(xs, labels, strict=False))])
+        rows = list(range(len(distribution)))
+        counts = list(distribution.values())
+        self._plot.addItem(pg.BarGraphItem(x0=0, y=rows, width=counts, height=0.6, brush="#2ecc71", pen=None))
+        names = [(row, f"{label}: {count}") for row, (label, count) in enumerate(distribution.items())]
+        self._plot.getAxis("left").setTicks([names])
 
 
 def make_distribution_chart(title: str) -> DistributionChart:
@@ -151,16 +164,18 @@ class _PgSeries(SeriesChart):  # pragma: no cover - needs the [charts] extra
         super().__init__(parent)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self._plot = pg.PlotWidget(title=title)
+        self._plot = pg.PlotWidget(title=title, background=None)
         self._plot.setMenuEnabled(False)
         self._plot.setMouseEnabled(x=False, y=False)
+        self._plot.setYRange(0, 100)  # every series shown here is a 0-100 score
         layout.addWidget(self._plot)
 
     def set_series(self, labels: list[str], values: list[int]) -> None:
         self._plot.clear()
         xs = list(range(len(values)))
         self._plot.plot(xs, values, pen="#2ecc71", symbol="o", symbolBrush="#2ecc71")
-        self._plot.getAxis("bottom").setTicks([list(zip(xs, labels, strict=False))])
+        self._plot.setXRange(0, max(len(values) - 1, 1), padding=0.12)  # room for the outer labels
+        self._plot.getAxis("bottom").setTicks([axis_ticks(labels)])
 
 
 def make_series_chart(title: str) -> SeriesChart:
@@ -174,6 +189,7 @@ def make_series_chart(title: str) -> SeriesChart:
 __all__ = [
     "DistributionChart",
     "SeriesChart",
+    "axis_ticks",
     "bin_scores",
     "charts_available",
     "make_distribution_chart",

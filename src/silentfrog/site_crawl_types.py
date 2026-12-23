@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -10,6 +11,8 @@ from .crawl_options import AuditProfile, CrawlOptions
 from .crawl_types import CrawlPayload
 from .image_diagnostics import DIAGNOSTIC_COL
 from .indexability import build_indexability_rows
+from .link_status import is_broken_link_status, status_code
+from .serp_width import DESCRIPTION_SLOT, snippet_fit
 
 if TYPE_CHECKING:
     from .crawl_run_repository import CrawlRunRef
@@ -64,12 +67,28 @@ SITE_CRAWL_TABLE_TOOLTIPS = [
     "Most important issue signals for quick scanning.",
 ]
 _WAF_STATUSES = {"403", "429"}
+_WAF_ERROR_MARKS = (*_WAF_STATUSES, "anti-bot page")
 _LINK_STATUS_COL = 4
+# ``discovered_from`` of a URL the crawl took from a sitemap rather than a link.
+SITEMAP_SOURCE = "sitemap"
 
 
 def _split_lines(text: str) -> list[str]:
     parts = text.replace(",", "\n").splitlines()
     return [part.strip() for part in parts if part.strip()]
+
+
+_BARE_HOST = re.compile(r"^(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?([/?#]|$)", re.IGNORECASE)
+
+
+def with_default_scheme(url: str) -> str:
+    """Complete an address typed without a scheme (``example.com/page``). Text that
+    does not look like a host is returned unchanged for validation to refuse."""
+    text = url.strip()
+    if not _BARE_HOST.match(text):
+        return text
+    scheme = "http" if text.lower().startswith("localhost") else "https"
+    return f"{scheme}://{text}"
 
 
 def normalize_site_url(url: str) -> str:
@@ -134,8 +153,8 @@ class SiteCrawlConfig:
         crawl_options: CrawlOptions | None = None,
         spider: SpiderConfig | None = None,
     ) -> SiteCrawlConfig:
-        url_list = tuple(normalize_site_url(url) for url in _split_lines(url_list_text))
-        sitemap_clean = normalize_site_url(sitemap_url) if sitemap_url.strip() else ""
+        url_list = tuple(normalize_site_url(with_default_scheme(url)) for url in _split_lines(url_list_text))
+        sitemap_clean = normalize_site_url(with_default_scheme(sitemap_url)) if sitemap_url.strip() else ""
         # v2.0 V3: store-backed crawls run at bounded memory — verified to
         # 100k URLs (tools/perf_harness.py); 1M is a post-gate follow-up.
         clamped_limit = max(1, min(1_000_000, int(limit)))
@@ -150,7 +169,7 @@ class SiteCrawlConfig:
             max_urls=clamped_limit,
         )
         return cls(
-            base_url=normalize_site_url(base_url),
+            base_url=normalize_site_url(with_default_scheme(base_url)),
             sitemap_url=sitemap_clean,
             include_patterns=tuple(_split_lines(include_text)),
             exclude_patterns=tuple(_split_lines(exclude_text)),
@@ -193,6 +212,8 @@ class SiteCrawlResult:
     geo_score: int = 0
     error: str = ""
     payload: CrawlPayload | None = None
+    # The page that first linked here, SITEMAP_SOURCE, or "" for a start URL.
+    discovered_from: str = ""
 
     @classmethod
     def from_payload(cls, url: str, payload: CrawlPayload) -> SiteCrawlResult:
@@ -201,8 +222,8 @@ class SiteCrawlResult:
             status=_payload_status(payload),
             redirect_status=_payload_redirect_status(payload),
             final_url=_payload_final_url(payload, url),
-            title=_meta_value(payload, "title"),
-            description_state=_description_state(_meta_value(payload, "description")),
+            title=payload_meta_value(payload, "title"),
+            description_state=_description_state(payload_meta_value(payload, "description")),
             canonical_state=_canonical_state(payload),
             indexability=_indexability_verdict(payload),
             hreflang_count=len(payload.hreflang),
@@ -304,9 +325,13 @@ class SiteCrawlResult:
         return "; ".join(issues[:3]) if issues else "-"
 
     @property
+    def is_http_error(self) -> bool:
+        return status_code(self.status) >= 400
+
+    @property
     def has_waf_signal(self) -> bool:
         statuses = {self.status, self.redirect_status}
-        return bool(statuses & _WAF_STATUSES) or any(code in self.error for code in _WAF_STATUSES)
+        return bool(statuses & _WAF_STATUSES) or any(mark in self.error for mark in _WAF_ERROR_MARKS)
 
 
 @dataclass(frozen=True)
@@ -404,7 +429,7 @@ def _payload_final_url(payload: CrawlPayload, fallback: str) -> str:
     return payload.redirect.chain[-1] if payload.redirect.chain else fallback
 
 
-def _meta_value(payload: CrawlPayload, name: str) -> str:
+def payload_meta_value(payload: CrawlPayload, name: str) -> str:
     expected = name.lower()
     for row in payload.meta:
         if len(row) > 1 and str(row[0]).strip().lower() == expected:
@@ -412,15 +437,11 @@ def _meta_value(payload: CrawlPayload, name: str) -> str:
     return ""
 
 
+_DESCRIPTION_STATES = {"missing": "Missing", "short": "Short", "long": "Long", "ok": "OK"}
+
+
 def _description_state(description: str) -> str:
-    if not description:
-        return "Missing"
-    length = len(description)
-    if length < 70:
-        return "Short"
-    if length > 160:
-        return "Long"
-    return "OK"
+    return _DESCRIPTION_STATES[snippet_fit(description, DESCRIPTION_SLOT)]
 
 
 def _canonical_state(payload: CrawlPayload) -> str:
@@ -449,7 +470,7 @@ def _image_issue_count(rows: Iterable[Iterable[object]]) -> int:
     for row in rows:
         values = list(row)
         diagnostic = values[DIAGNOSTIC_COL] if len(values) > DIAGNOSTIC_COL else ""
-        if str(diagnostic).strip():
+        if str(diagnostic).strip() not in {"", "OK"}:
             count += 1
     return count
 
@@ -469,17 +490,9 @@ def _link_issue_count(rows: Iterable[Iterable[object]]) -> int:
         values = list(row)
         if len(values) <= _LINK_STATUS_COL:
             continue
-        status = _status_code(values[_LINK_STATUS_COL])
-        if status == 0 or status >= 400:
+        if is_broken_link_status(values[_LINK_STATUS_COL]):
             count += 1
     return count
-
-
-def _status_code(value: object) -> int:
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return 0
 
 
 def _issue_summary_items(result: SiteCrawlResult) -> list[str]:
@@ -497,7 +510,7 @@ def _issue_summary_items(result: SiteCrawlResult) -> list[str]:
     if result.h1_state not in {"", "OK"}:
         issues.append(f"H1: {result.h1_state}")
     if result.image_issue_count:
-        issues.append(f"{result.image_issue_count} image issues")
+        issues.append(f"Image issues: {result.image_issue_count}")
     if result.link_issue_count:
         issues.append(f"{result.link_issue_count} link issues")
     return issues
@@ -507,7 +520,7 @@ def _waf_warning_text(signals: int) -> str:
     if signals < 3:
         return ""
     return (
-        "Several URLs returned 403/429-like responses. Slow the crawl, add approved "
+        "Several URLs returned 403/429 or anti-bot pages. Slow the crawl, add approved "
         "headers/cookies, or ask the site owner to allowlist the crawler."
     )
 
@@ -520,6 +533,7 @@ def _combine_warnings(waf_warning: str, extra_warning: str) -> str:
 
 __all__ = [
     "DEFAULT_SITE_CRAWL_LIMIT",
+    "SITEMAP_SOURCE",
     "SITE_CRAWL_HEADERS",
     "SITE_CRAWL_TABLE_HEADERS",
     "SITE_CRAWL_TABLE_TOOLTIPS",
@@ -528,4 +542,6 @@ __all__ = [
     "SiteCrawlResult",
     "SpiderConfig",
     "normalize_site_url",
+    "payload_meta_value",
+    "with_default_scheme",
 ]

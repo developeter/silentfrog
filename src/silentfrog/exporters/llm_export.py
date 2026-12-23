@@ -39,8 +39,10 @@ from typing import Any
 from ..audit_issues import IssueSeverity, issues_for_payload, issues_for_results
 from ..content_quality import build_content_quality_rows
 from ..hints import build_hints
-from ..image_diagnostics import ALT_COL, SIZE_COL, SRC_COL
+from ..hreflang_validator import HREFLANG_HEADERS
+from ..image_diagnostics import DIAGNOSTIC_COL, MISSING_ALT_NOTE, SIZE_COL, SRC_COL, size_in_bytes
 from ..indexability import build_indexability_rows
+from ..serp_audit_view import serp_audit_rows
 
 _PREAMBLE = """# Silentfrog SEO/GEO audit — for AI analysis
 
@@ -442,8 +444,8 @@ def _section_content(payload: Any) -> list[str]:
     lines = ["## 5. Content", "", *_meta_title_desc_lines(payload)]
     serp_rows = _dict_rows(payload.serp.to_dict())
     lines.extend(_titled_table("SERP preview", ["Field", "Value"], serp_rows, "- None found."))
-    serp_audit_rows = _dict_rows(payload.serp_audit.to_dict())
-    lines.extend(_titled_table("SERP audit", ["Check", "Value"], serp_audit_rows, "- None found."))
+    audit_rows = [[row.label, row.value] for row in serp_audit_rows(payload.serp_audit.to_dict())]
+    lines.extend(_titled_table("SERP audit", ["Check", "Value"], audit_rows, "- None found."))
     lines.extend(_heading_outline_lines(payload.headers))
     quality_rows = build_content_quality_rows(payload.content_quality)
     lines.extend(_titled_table("Content quality", ["Check", "Value"], quality_rows, "- None found."))
@@ -498,14 +500,14 @@ def _pseudo_link_lines(pseudo_links: Mapping[str, Any]) -> list[str]:
 
 
 def _missing_alt_images(images: Sequence[Sequence[str]], cap: int = 30) -> tuple[list[list[Any]], int]:
-    missing = [row for row in images if not _row_cell(row, ALT_COL)]
+    missing = [row for row in images if MISSING_ALT_NOTE in _row_cell(row, DIAGNOSTIC_COL)]
     kept, remainder = _capped(missing, cap)
     return [[_row_cell(row, SRC_COL)] for row in kept], remainder
 
 
 def _oversized_images(images: Sequence[Sequence[str]], cap: int = 30) -> tuple[list[list[Any]], int]:
     threshold = _OVERSIZED_KB * 1024
-    sized = [(row, _to_int(_row_cell(row, SIZE_COL))) for row in images]
+    sized = [(row, size_in_bytes(_row_cell(row, SIZE_COL))) for row in images]
     heavy = sorted((item for item in sized if item[1] > threshold), key=lambda item: -item[1])
     kept, remainder = _capped(heavy, cap)
     return [[_row_cell(row, SRC_COL), f"{size // 1024} KB"] for row, size in kept], remainder
@@ -543,6 +545,7 @@ def _schema_lines(schema: Any) -> list[str]:
     rows = [
         [e.schema_type, "Yes" if e.detected else "No", e.eligibility, _join(e.missing_fields)]
         for e in schema.eligibility
+        if e.detected
     ]
     eligibility_headers = ["Type", "Detected", "Eligibility", "Missing fields"]
     lines.extend(_titled_table("Rich-result eligibility", eligibility_headers, rows, "- None found."))
@@ -580,8 +583,7 @@ def _social_lines(social: Any) -> list[str]:
 
 def _section_international_structured(payload: Any) -> list[str]:
     lines = ["## 7. International & structured data", ""]
-    hreflang_headers = ["Lang", "Target URL", "Status", "Lang OK", "Returns"]
-    lines.extend(_titled_table("Hreflang", hreflang_headers, payload.hreflang, "- None found."))
+    lines.extend(_titled_table("Hreflang", HREFLANG_HEADERS, payload.hreflang, "- None found."))
     lines.extend(_schema_lines(payload.schema))
     lines.extend(_rich_results_lines(payload.rich_results))
     lines.extend(_social_lines(payload.social))
@@ -853,13 +855,15 @@ def _crawl_summary_lines(results: Sequence[Any]) -> list[str]:
 
 
 def _hints_lines(results: Sequence[Any]) -> list[str]:
-    hints = sorted(build_hints(issues_for_results(results)), key=lambda h: -h.priority)
+    hints = build_hints(issues_for_results(results))
     total = len({r.url for r in results}) or 1
     lines = ["## Site-wide hints", ""]
     if not hints:
         return [*lines, "- None found.", ""]
     for hint in hints:
         lines.append(f"- **[{hint.severity.value.upper()}]** {hint.headline(total)} — {hint.recommendation}")
+        if hint.detail:
+            lines.append(f"  - Found: {hint.detail}")
         if hint.sample_urls:
             lines.append(f"  - Sample URLs: {_join(hint.sample_urls)}")
     lines.append("")
@@ -997,6 +1001,7 @@ def _hint_json(hint: Any) -> dict[str, Any]:
         "category": hint.category.value,
         "severity": hint.severity.value,
         "title": hint.title,
+        "detail": hint.detail,
         "recommendation": hint.recommendation,
         "affected_urls": hint.affected_urls,
         "sample_urls": list(hint.sample_urls),

@@ -12,7 +12,7 @@ Status per group:
 - ``gated`` (○ grey): every check_key from the group is present but
   all are ``info`` — code path exists, user hasn't enabled the
   feature (env var, Settings checkbox, missing API key, …).
-- ``missing`` (✗ dim red): no check_key from the group is present
+- ``missing`` (✗ grey, nothing is wrong with the page): no check_key from the group is present
   in the payload (older install, payload truncated).
 
 Groups recognised:
@@ -143,7 +143,7 @@ def render_label(badges: list[GroupBadge]) -> str:
     color_map = {
         "measured": "#2ecc71",
         "gated": "#9aa0a6",
-        "missing": "#e57373",
+        "missing": "#9aa0a6",
     }
     bits: list[str] = ["<b>GEO checks:</b>"]
     for badge in badges:
@@ -153,12 +153,12 @@ def render_label(badges: list[GroupBadge]) -> str:
 
 
 def render_tooltip(badges: list[GroupBadge]) -> str:
-    lines = ["GEO measurement gates — what's measured vs what's shipping but gated off.", ""]
+    lines = ["What this audit measured. Anything not measured does not affect the score.", ""]
     for badge in badges:
         state_word = {
             "measured": "measured",
-            "gated": "shipping but not enabled",
-            "missing": "not present in this payload",
+            "gated": "available, not enabled",
+            "missing": "not part of this audit",
         }.get(badge.state, badge.state)
         lines.append(f"• {badge.group}: {badge.glyph} {state_word}")
         if badge.hint:

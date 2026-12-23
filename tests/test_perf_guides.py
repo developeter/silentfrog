@@ -5,7 +5,7 @@ from silentfrog.perf_guides import PerformanceContext, open_source_hints  # type
 
 def test_open_source_hints_toggle(monkeypatch):
     context = PerformanceContext(
-        transfer_size=2_200_000,
+        page_bytes=2_600_000,
         css_count=5,
         js_count=45,
         img_count=12,

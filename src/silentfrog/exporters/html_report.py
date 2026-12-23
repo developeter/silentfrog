@@ -39,11 +39,13 @@ from ..crawl_history import CrawlHistoryRun, CrawlHistoryStore
 from ..crawl_run_repository import stream_report_results
 from ..crawl_trends import TrendPoint, build_trend
 from ..hints import Hint, build_hints
+from ..issue_model import health_score, points_lost_by_url
 from ..site_crawl_types import SiteCrawlReport, SiteCrawlResult
 from ..theme import _LIGHT_TOKENS
 
 _TOP_HINTS = 15
 _WORST_PAGES = 25
+_ISSUES_PER_PAGE = 3
 _SCORE_BIN_WIDTH = 20
 _SCORE_BIN_LABELS = ("0-19", "20-39", "40-59", "60-79", "80-100")
 # Mirrors crawl_run_repository._NO_SCORE_STATUSES: failed/skipped rows carry no
@@ -71,16 +73,16 @@ def build_site_crawl_html(
 ) -> str:
     """Pure derivation: build the full HTML document as one string."""
     hints = build_hints(issues)
-    audited_pages = report.crawled_count + report.skipped_count
+    audited_pages = report.crawled_count
     total_items = max(1, report.discovered_count)  # matches AuditRecapWidget's convention
     sections = "".join(
         [
             _section_header(report, generated_at),
-            _section_executive_summary(issues, audited_pages),
+            _section_executive_summary(issues, audited_pages, health_score(issues, report.crawled_count)),
             _section_prioritized_actions(hints, total_items),
             _section_score_distribution(results),
             _section_status_indexability(results),
-            _section_worst_pages(results),
+            _section_worst_pages(results, issues),
             _section_health_trend(history_runs),
             _section_footer(),
         ]
@@ -136,16 +138,18 @@ def _section_header(report: SiteCrawlReport, generated_at: str) -> str:
         f"Discovered {report.discovered_count} · Crawled {report.crawled_count} · "
         f"Skipped {report.skipped_count} · Failed {report.failed_count}"
     )
+    warning = f'<p class="muted">{html.escape(report.warning)}</p>' if report.warning else ""
     return (
         '<header class="report-header">'
         f"<h1>{site}</h1>"
         f'<p class="meta">{meta}</p>'
         f'<p class="counts">{counts}</p>'
+        f"{warning}"
         "</header>"
     )
 
 
-def _section_executive_summary(issues: Sequence[AuditIssue], audited_pages: int) -> str:
+def _section_executive_summary(issues: Sequence[AuditIssue], audited_pages: int, health: float) -> str:
     counts = Counter(issue.severity for issue in issues)
     critical = counts.get(IssueSeverity.CRITICAL, 0)
     warning = counts.get(IssueSeverity.WARNING, 0)
@@ -153,6 +157,7 @@ def _section_executive_summary(issues: Sequence[AuditIssue], audited_pages: int)
     verdict = html.escape(_verdict_sentence(audited_pages, critical, warning))
     stats = "".join(
         [
+            _stat_card("Health score / 100", health, ""),
             _stat_card("Pages audited", audited_pages, ""),
             _stat_card("Critical", critical, "bad"),
             _stat_card("Warning", warning, "warn"),
@@ -171,7 +176,7 @@ def _verdict_sentence(audited_pages: int, critical: int, warning: int) -> str:
     return f"No critical or warning issues across {audited_pages} page(s) audited — the site is in good shape."
 
 
-def _stat_card(label: str, value: int, tint: str) -> str:
+def _stat_card(label: str, value: float, tint: str) -> str:
     css_class = f"stat-card stat-{tint}" if tint else "stat-card"
     return (
         f'<div class="{css_class}"><div class="stat-value">{value}</div>'
@@ -190,11 +195,17 @@ def _section_prioritized_actions(hints: Sequence[Hint], total_items: int) -> str
 def _hint_row(hint: Hint, total_items: int) -> str:
     tint = _ROLE_TINTS[severity_color_role(hint.severity)]
     headline = html.escape(hint.headline(total_items))
+    detail = f'<div class="hint-recommendation">{html.escape(hint.detail)}</div>' if hint.detail else ""
+    pages = "".join(f"<li>{_page_link(url)}</li>" for url in hint.sample_urls)
+    more = hint.affected_urls - len(hint.sample_urls)
+    more_row = f"<li>and {more} more</li>" if hint.sample_urls and more > 0 else ""
     recommendation = html.escape(hint.recommendation)
     return (
         f'<div class="hint-row" style="border-left-color: {tint};">'
         f'<div class="hint-headline">{headline}</div>'
+        f"{detail}"
         f'<div class="hint-recommendation">{recommendation}</div>'
+        f'<ul class="hint-pages">{pages}{more_row}</ul>'
         "</div>"
     )
 
@@ -277,36 +288,50 @@ def _compact_table(title: str, counts: Sequence[tuple[str, int]]) -> str:
     )
 
 
-def _section_worst_pages(results: Sequence[SiteCrawlResult]) -> str:
-    measured = [result for result in results if result.status not in _NO_SCORE_STATUSES]
-    worst = sorted(measured, key=lambda result: result.geo_score)[:_WORST_PAGES]
+def _section_worst_pages(results: Sequence[SiteCrawlResult], issues: Sequence[AuditIssue]) -> str:
+    lost = points_lost_by_url(issues)
+    flawed = [result for result in results if lost.get(result.url)]
+    worst = sorted(flawed, key=lambda result: (-lost[result.url], result.geo_score))[:_WORST_PAGES]
     if not worst:
-        return _section("Worst pages", '<p class="muted">No data measured.</p>')
-    rows = "".join(_worst_row(result) for result in worst)
+        return _section("Pages to fix first", '<p class="muted">No page has issues.</p>')
+    by_url: dict[str, list[AuditIssue]] = {result.url: [] for result in worst}
+    for issue in issues:
+        if issue.url in by_url:
+            by_url[issue.url].append(issue)
+    rows = "".join(_worst_row(result, by_url[result.url]) for result in worst)
     table = (
-        '<table class="worst-table"><thead><tr><th>Page</th><th>GEO Score</th><th>Top issue</th></tr></thead>'
+        '<table class="worst-table"><thead><tr><th>Page</th><th>GEO Score</th><th>Main issues</th></tr></thead>'
         f"<tbody>{rows}</tbody></table>"
     )
-    return _section("Worst pages", table)
+    return _section("Pages to fix first", table)
 
 
-def _worst_row(result: SiteCrawlResult) -> str:
+def _page_link(url: str) -> str:
+    text = html.escape(url)
+    return f'<a href="{text}">{text}</a>' if url.startswith(("http://", "https://")) else text
+
+
+def _worst_row(result: SiteCrawlResult, issues: Sequence[AuditIssue]) -> str:
     # The URL is always shown; the page <title> (untrusted, escaped) is added
     # above it when present so a consultant can scan real page labels rather
     # than a wall of raw URLs.
-    url = html.escape(result.url)
+    url = _page_link(result.url)
     page_cell = url
     if result.title:
         page_cell = f'{html.escape(result.title)}<br /><span class="muted small">{url}</span>'
-    reason = html.escape(result.issue_summary())
-    return f"<tr><td>{page_cell}</td><td>{result.geo_score}</td><td>{reason}</td></tr>"
+    hints = build_hints(issues)
+    titles = [html.escape(hint.title) for hint in hints[:_ISSUES_PER_PAGE]]
+    if len(hints) > _ISSUES_PER_PAGE:
+        titles.append(f'<span class="muted">and {len(hints) - _ISSUES_PER_PAGE} more</span>')
+    score = "-" if result.status in _NO_SCORE_STATUSES else result.geo_score
+    return f"<tr><td>{page_cell}</td><td>{score}</td><td>{'<br />'.join(titles)}</td></tr>"
 
 
 def _section_health_trend(history_runs: Sequence[CrawlHistoryRun]) -> str:
     if len(history_runs) < 2:
         return _section("Health trend", '<p class="muted">Trend appears after two crawls of this site.</p>')
     trend = build_trend(history_runs)
-    label = html.escape("Health score (weighted issue count — lower is better).")
+    label = html.escape("Health score, 0-100, higher is better: the average page score after deducting its issues.")
     chart = _trend_polyline_svg(trend.points)
     return _section("Health trend", f'<p class="muted">{label}</p>{chart}')
 
@@ -314,16 +339,19 @@ def _section_health_trend(history_runs: Sequence[CrawlHistoryRun]) -> str:
 def _trend_polyline_svg(points: Sequence[TrendPoint]) -> str:
     width, height, pad = 640, 200, 32
     scores = [point.health_score for point in points]
-    max_score = max(scores) or 1
     plot_w, plot_h = width - 2 * pad, height - 2 * pad
     step = plot_w / max(1, len(points) - 1)
-    coords = [(pad + index * step, pad + plot_h - (score / max_score) * plot_h) for index, score in enumerate(scores)]
+    coords = [(pad + index * step, pad + plot_h - (score / 100) * plot_h) for index, score in enumerate(scores)]
     path = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
     dots = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" class="trend-dot" />' for x, y in coords)
+    labels = "".join(
+        f'<text x="{x:.1f}" y="{y - 9:.1f}" text-anchor="middle" class="chart-label">{score}</text>'
+        for (x, y), score in zip(coords, scores, strict=True)
+    )
     return (
         f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Health score trend" class="chart">'
         f'<polyline points="{path}" class="trend-line" fill="none" />'
-        f"{dots}"
+        f"{dots}{labels}"
         "</svg>"
     )
 
@@ -350,6 +378,7 @@ h1 { font-size: 26px; margin: 0 0 4px; }
 h2 { font-size: 18px; margin: 0 0 12px; border-bottom: 2px solid $accent; padding-bottom: 6px; }
 h3 { font-size: 14px; margin: 0 0 8px; color: $text2; }
 p { margin: 0 0 8px; }
+a { color: inherit; }
 .muted { color: $text2; }
 .small { font-size: 12px; }
 .report-header { margin-bottom: 28px; }
@@ -372,11 +401,14 @@ p { margin: 0 0 8px; }
 .hint-row { border-left: 4px solid $border_strong; background: $bg2; border-radius: 6px; padding: 10px 14px; }
 .hint-headline { font-weight: 600; margin-bottom: 3px; }
 .hint-recommendation { color: $text2; font-size: 13.5px; }
+.hint-pages { margin: 6px 0 0; padding-left: 18px; color: $text2; font-size: 12.5px; overflow-wrap: anywhere; }
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid $border; }
 th { color: $text2; font-weight: 600; }
 .two-col { display: flex; gap: 24px; flex-wrap: wrap; }
 .mini-table { flex: 1 1 260px; }
+.worst-table td { vertical-align: top; }
+.worst-table td:first-child { overflow-wrap: anywhere; }
 .worst-table td:nth-child(2) { text-align: right; width: 90px; }
 .chart { width: 100%; height: auto; max-width: 640px; display: block; }
 .chart-bar { fill: $accent; }

@@ -17,6 +17,7 @@ Subcommands:
     silentfrog-cli crawl <base_url> [--sitemap URL] [--url-list FILE]
                          [--limit N] [--timeout N] [--digest]
                          [--out-report report.html] [--out-llms-txt llms.txt]
+                        [--out-sitemap sitemap.xml]
     silentfrog-cli review <url> [--prompt "..."] [--out findings.json]
                           [--provider {gemini,openai,anthropic,ollama}]
                           [--model NAME]
@@ -174,6 +175,12 @@ def _add_crawl_parser(subparsers: Any) -> None:
         type=Path,
         default=None,
         help="Also write a proposed llms.txt (v3 G10) to this path.",
+    )
+    crawl.add_argument(
+        "--out-sitemap",
+        type=Path,
+        default=None,
+        help="Also write an XML sitemap of the indexable pages found to this path.",
     )
     crawl.add_argument(
         "--allow-private-network",
@@ -342,6 +349,15 @@ def _print_encodable(text: str) -> None:
     print(text.encode(encoding, errors="replace").decode(encoding, errors="replace"))
 
 
+_PROGRESS_EVERY_PAGES = 25
+
+
+def _print_crawl_progress(event: dict[str, Any]) -> None:
+    completed = event.get("completed", 0)
+    if completed and completed % _PROGRESS_EVERY_PAGES == 0:
+        print(f"[crawl] {completed} pages done", file=sys.stderr, flush=True)
+
+
 async def _crawl_cmd(
     args: argparse.Namespace,
     crawl_fn: Any | None = None,
@@ -369,7 +385,9 @@ async def _crawl_cmd(
         crawl_options=crawl_options,
     )
     try:
-        report, run, diff = await run_scheduled_crawl(config, timeout=args.timeout, crawl_fn=crawl_fn)
+        report, run, diff = await run_scheduled_crawl(
+            config, timeout=args.timeout, crawl_fn=crawl_fn, on_event=_print_crawl_progress
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"[crawl] failed: {exc}", file=sys.stderr)
         return 1
@@ -380,6 +398,8 @@ async def _crawl_cmd(
         _write_html_report(report, args.out_report)
     if args.out_llms_txt is not None:
         _write_llms_txt(report, args.out_llms_txt)
+    if args.out_sitemap is not None:
+        _write_sitemap(report, args.out_sitemap)
     if args.digest:
         await _deliver_digest(digest, deliver_fn)
     if report.warning:
@@ -422,6 +442,16 @@ def _write_llms_txt(report: Any, out_path: Path) -> None:
 
     export_llms_txt(report, out_path)
     print(f"[crawl] wrote {out_path}")
+
+
+def _write_sitemap(report: Any, out_path: Path) -> None:
+    from .exporters import export_sitemap_xml
+
+    written = export_sitemap_xml(report, out_path)
+    if not written:
+        print("[crawl] no sitemap written: no indexable page found", file=sys.stderr)
+    for path in written:
+        print(f"[crawl] wrote {path}")
 
 
 async def _deliver_digest(

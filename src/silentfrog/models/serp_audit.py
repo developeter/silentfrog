@@ -1,41 +1,27 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from qtpy import QtCore
 from qtpy.QtCore import Qt
 
-from ..theme import StatusBrushPalette, status_brushes
+from ..serp_audit_view import SerpAuditRow
+from ..theme import status_brushes
 from .base import GenericModel
 
 
 class SerpAuditModel(GenericModel):
-    def __init__(self, headers: list[str], rows: list[list[str]]) -> None:
-        super().__init__(headers, rows)
-        self._brushes: StatusBrushPalette = status_brushes()
+    def __init__(self, rows: Sequence[SerpAuditRow]) -> None:
+        super().__init__(["Check", "Result"], [[row.label, row.value] for row in rows])
+        palette = status_brushes()
+        brushes = {"good": palette.good, "warn": palette.warn, "bad": palette.bad}
+        self._row_brushes = [brushes.get(row.status) for row in rows]
 
     def data(  # type: ignore[override]
         self,
         index: QtCore.QModelIndex,
         role: int = Qt.ItemDataRole.DisplayRole,
     ):
-        if role == Qt.ItemDataRole.DisplayRole:
-            return super().data(index, role)
         if role == Qt.ItemDataRole.BackgroundRole and index.column() == 1:
-            key = (self._rows[index.row()][0] or "").lower()
-            value = str(self._rows[index.row()][1] or "").strip().lower()
-            if key == "missing":
-                return self._brushes.bad if value in ("yes", "true", "1") else self._brushes.good
-            if key in ("> 60 chars", "< 30 chars", "> 561 px", "< 200 px", "equals h1"):
-                return self._brushes.warn if value in ("yes", "true", "1") else self._brushes.good
-            if key.startswith("length (chars)"):
-                try:
-                    length = int(value or "0")
-                except Exception:
-                    length = 0
-                return self._brushes.good if 30 <= length <= 60 else self._brushes.warn
-            if key.startswith("length (pixels)"):
-                try:
-                    pixels = int(value or "0")
-                except Exception:
-                    pixels = 0
-                return self._brushes.good if 200 <= pixels <= 561 else self._brushes.warn
-        return None
+            return self._row_brushes[index.row()]
+        return super().data(index, role)

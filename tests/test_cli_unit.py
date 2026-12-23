@@ -265,6 +265,15 @@ async def _stub_crawl_fn(config, timeout, store):
     return SiteCrawlReport.from_results([_ok_result(config.base_url)], discovered_count=1, base_url=config.base_url)
 
 
+def test_crawl_progress_goes_to_stderr_every_25_pages(capsys) -> None:
+    for completed in range(1, 51):
+        cli._print_crawl_progress({"event": "row", "completed": completed})
+    cli._print_crawl_progress({"event": "running", "url": "https://e.com/"})
+    captured = capsys.readouterr()
+    assert captured.err == "[crawl] 25 pages done\n[crawl] 50 pages done\n"
+    assert captured.out == ""
+
+
 @pytest.mark.asyncio
 async def test_crawl_cmd_prints_digest_and_returns_zero(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("SILENTFROG_DATA_DIR", str(tmp_path))

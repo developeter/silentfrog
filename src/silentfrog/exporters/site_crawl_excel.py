@@ -11,8 +11,11 @@ import xlsxwriter
 from ..content_quality import build_content_quality_rows
 from ..crawl_run_repository import stream_report_results
 from ..crawl_types import CrawlPayload
+from ..hreflang_validator import HREFLANG_HEADERS
 from ..image_diagnostics import IMAGE_HEADERS, normalize_image_rows
 from ..indexability import build_indexability_rows
+from ..perf_metrics import script_loading_label
+from ..serp_audit_view import serp_audit_rows
 from ..site_crawl_types import SITE_CRAWL_HEADERS, SiteCrawlReport, SiteCrawlResult
 from ..tech_extraction_view import SHEET_HEADERS as _TECH_HEADERS
 from ..tech_extraction_view import sheet_rows as _tech_sheet_rows
@@ -424,7 +427,7 @@ def _robots_rows(url: str, payload: CrawlPayload) -> list[list[str]]:
 
 
 def _hreflang_headers() -> list[str]:
-    return ["Page URL", "Lang", "Target URL", "Status", "Lang-OK?", "Return?"]
+    return ["Page URL", *HREFLANG_HEADERS]
 
 
 def _hreflang_detail_rows(rows: _PayloadRows) -> list[list[object]]:
@@ -481,7 +484,7 @@ def _structured_eligibility_headers() -> list[str]:
 def _structured_eligibility_rows(rows: _PayloadRows) -> list[list[object]]:
     output: list[list[object]] = []
     for url, payload in rows:
-        output.extend(_eligibility_row(url, item) for item in payload.schema.eligibility)
+        output.extend(_eligibility_row(url, item) for item in payload.schema.eligibility if item.detected)
     return output
 
 
@@ -638,7 +641,7 @@ def _performance_offender_rows(url: str, payload: CrawlPayload) -> list[list[obj
             item.resource_type.upper(),
             item.url,
             f"{item.bytes} bytes",
-            "Blocking" if item.blocking else "Async",
+            script_loading_label(item.to_dict()),
         ]
         for item in payload.performance.top_offenders
     ]
@@ -650,9 +653,7 @@ def _serp_detail_rows(rows: _PayloadRows) -> list[list[object]]:
 
 def _serp_rows(url: str, payload: CrawlPayload) -> list[list[object]]:
     preview = [[url, "Preview", key.replace("_", " ").title(), value] for key, value in payload.serp.to_dict().items()]
-    audit = [
-        [url, "Audit", key.replace("_", " ").title(), value] for key, value in payload.serp_audit.to_dict().items()
-    ]
+    audit = [[url, "Audit", row.label, row.value] for row in serp_audit_rows(payload.serp_audit.to_dict())]
     return [*preview, *audit]
 
 

@@ -28,8 +28,7 @@ def test_summarize_issues_uses_conservative_counts() -> None:
             _issue(IssueSeverity.CRITICAL, "https://example.com/a"),
             _issue(IssueSeverity.WARNING, "https://example.com/b"),
             _issue(IssueSeverity.INFO, "https://example.com/b"),
-        ],
-        item_count=2,
+        ]
     )
 
     assert summary.health == "Needs attention"

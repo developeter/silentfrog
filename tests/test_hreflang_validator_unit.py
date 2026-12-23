@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from silentfrog.hreflang_codes import is_supported_hreflang
 from silentfrog.hreflang_validator import (
     HreflangValidation,
     build_hreflang_checks,
@@ -126,6 +129,27 @@ def test_malformed_lang_warns_on_cluster_consistency() -> None:
     rows = [_row("english", "https://e.com/en/", valid="No", self_ref="Yes")]
     checks = build_hreflang_checks(_PAGE, rows)
     assert _status_for(checks, "hreflang_cluster_consistent") == "warning"
+
+
+def test_the_warning_names_the_codes_to_fix() -> None:
+    rows = [
+        _row("en", _PAGE, self_ref="Yes"),
+        _row("x-default", "https://e.com/"),
+        _row("x-default", "https://e.com/start/"),
+        _row("es-419", "https://e.com/es/", valid="No"),
+    ]
+    details = next(c.details for c in build_hreflang_checks(_PAGE, rows) if c.key == "hreflang_cluster_consistent")
+    assert "declared for more than one URL: x-default; not supported by Google: es-419" in details
+
+
+@pytest.mark.parametrize("code", ["en", "EN-us", "pt-BR", "zh-Hans", "zh-Hant-TW", "x-default", "be"])
+def test_supported_hreflang_codes(code: str) -> None:
+    assert is_supported_hreflang(code)
+
+
+@pytest.mark.parametrize("code", ["en-UK", "en-EU", "es-419", "jp", "us", "english", "en_US", "zh-Hans-", ""])
+def test_unsupported_hreflang_codes(code: str) -> None:
+    assert not is_supported_hreflang(code)
 
 
 def test_parse_hreflang_entries_tolerates_ragged_rows() -> None:

@@ -185,6 +185,12 @@ class CrawlStore:
             self.flush()
         return cursor.rowcount > 0
 
+    def in_frontier(self, run_id: str, normalized_url: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM frontier WHERE run_id = ? AND normalized_url = ?", (run_id, normalized_url)
+        ).fetchone()
+        return row is not None
+
     def claim_pending(self, run_id: str, limit: int) -> list[tuple[str, int, str]]:
         """Atomically claim up to ``limit`` ``pending`` frontier rows (PR-8a):
         transition them ``pending -> in_progress`` and return ``(url, depth,

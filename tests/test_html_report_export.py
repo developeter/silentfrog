@@ -87,15 +87,20 @@ def test_build_site_crawl_html_renders_core_sections() -> None:
     # Executive summary: exactly one critical (the failed row) rendered as a stat card.
     assert '<div class="stat-card stat-bad"><div class="stat-value">1</div>' in doc
     # Prioritized actions: the missing-title page yields exactly this known headline
-    # (a single affected URL, so Hint.headline() adds no "- N pages" suffix).
-    assert "The page has no title tag." in doc
+    # (a single affected URL, so Hint.headline() adds no "- N pages" suffix),
+    # followed by the page to fix.
+    assert "The page has no title tag</div>" in doc
+    assert '<li><a href="https://example.com/no-title">https://example.com/no-title</a></li>' in doc
     # GEO Score distribution: three pages (scores 5, 8, 15) land in the 0-19 bin.
     svg_match = re.search(r"<svg[^>]*GEO Score distribution.*?</svg>", doc, re.DOTALL)
     assert svg_match is not None
     assert ">3</text>" in svg_match.group(0)
     assert ">0-19</text>" in svg_match.group(0)
-    # Worst pages: the lowest-scoring page is listed.
-    assert "https://example.com/low1" in doc
+    # Pages to fix first: the one that could not be loaded leads, with its issue.
+    first_row = re.search(r'class="worst-table".*?<tbody><tr>(.*?)</tr>', doc, re.DOTALL)
+    assert first_row is not None
+    assert "https://example.com/broken" in first_row[1]
+    assert "<td>-</td><td>Page could not be loaded</td>" in first_row[1]
     # No history saved for this scope in this test -> the quiet trend line.
     assert "Trend appears after two crawls of this site." in doc
     assert "<script" not in doc.lower()
@@ -165,7 +170,8 @@ def test_export_site_crawl_html_print_friendly_and_self_contained(monkeypatch, t
 
     assert "@media print" in doc
     assert "<script" not in doc.lower()
-    for match in re.finditer(r'(?:src|href)\s*=\s*"([^"]*)"', doc):
+    without_page_links = re.sub(r"<a [^>]*>", "", doc)  # a link loads nothing by itself
+    for match in re.finditer(r'(?:src|href)\s*=\s*"([^"]*)"', without_page_links):
         assert not match.group(1).startswith(("http://", "https://"))
 
 
@@ -194,7 +200,7 @@ def test_export_site_crawl_html_renders_trend_with_two_scoped_runs(monkeypatch, 
     export_site_crawl_html(report, output)
     doc = output.read_text(encoding="utf-8")
 
-    assert "lower is better" in doc
+    assert "0-100, higher is better" in doc
     assert "trend-line" in doc
     assert "Trend appears after two crawls of this site." not in doc
 
@@ -229,3 +235,13 @@ def test_export_site_crawl_html_streams_only_once(monkeypatch, tmp_path: Path) -
     export_site_crawl_html(report, output)
 
     assert len(calls) == 1
+
+
+def test_a_skipped_file_is_not_counted_as_an_audited_page(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SILENTFROG_DATA_DIR", str(tmp_path / "data"))
+    page = SiteCrawlResult.from_payload("https://example.com/page", _payload("https://example.com/page", score=60))
+    pdf = SiteCrawlResult.skipped("https://example.com/a.pdf", "Not an HTML page (application/pdf)")
+    report = SiteCrawlReport.from_results([page, pdf], discovered_count=2, base_url="https://example.com")
+    output = tmp_path / "report.html"
+    export_site_crawl_html(report, output)
+    assert "across 1 page(s) audited" in output.read_text(encoding="utf-8")

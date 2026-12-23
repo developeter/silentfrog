@@ -2,79 +2,38 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
+from urllib.parse import urlparse
 
 from .crawl_run_repository import open_report_repository
-from .crawl_types import CrawlPayload
-from .image_diagnostics import DIAGNOSTIC_COL, SRC_COL
+from .crawl_types import CrawlPayload, StructuredDataEligibility
+from .image_diagnostics import DIAGNOSTIC_COL, LOAD_FAILURE_NOTE, MISSING_ALT_NOTE, NOTE_SEPARATOR, SRC_COL
 from .indexability import build_indexability_rows
-from .site_crawl_types import SiteCrawlReport, SiteCrawlResult
-
-
-class IssueSeverity(str, Enum):
-    CRITICAL = "critical"
-    WARNING = "warning"
-    INFO = "info"
-
-
-class IssueCategory(str, Enum):
-    INDEXABILITY = "indexability"
-    META = "meta"
-    CONTENT = "content"
-    CANONICAL = "canonical"
-    LINKS = "links"
-    IMAGES = "images"
-    STRUCTURED_DATA = "structured_data"
-    PERFORMANCE = "performance"
-    AI_GEO = "ai_geo"
-    LOGS = "logs"
-    CRAWL = "crawl"
-    ACCESSIBILITY = "accessibility"
-
-
-@dataclass(frozen=True, slots=True)
-class IssueEvidence:
-    label: str
-    value: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {"label": self.label, "value": self.value}
-
-
-@dataclass(frozen=True, slots=True)
-class AuditIssue:
-    issue_id: str
-    category: IssueCategory
-    severity: IssueSeverity
-    source: str
-    reason: str
-    recommendation: str
-    evidence: tuple[IssueEvidence, ...]
-    url: str = ""
-    scope: str = "page"
-    confidence: str = "high"
-
-    def key(self) -> tuple[str, str, str]:
-        return self.issue_id, self.url, self.scope
-
-    def to_dict(self) -> dict[str, object]:
-        """JSON-native serialization for CLI/export surfaces (M6 log issues)."""
-        return {
-            "issue_id": self.issue_id,
-            "category": self.category.value,
-            "severity": self.severity.value,
-            "source": self.source,
-            "reason": self.reason,
-            "recommendation": self.recommendation,
-            "evidence": [item.to_dict() for item in self.evidence],
-            "url": self.url,
-            "scope": self.scope,
-            "confidence": self.confidence,
-        }
+from .issue_model import (
+    AuditIssue,
+    IssueCategory,
+    IssueEvidence,
+    IssueSeverity,
+    evidence_rows,
+    severity_color_role,
+    severity_rank,
+)
+from .link_status import is_broken_link_status, is_refused_link_status, status_code
+from .serp_width import DESCRIPTION_SLOT, TITLE_SLOT, snippet_fit, snippet_width
+from .site_crawl_types import (
+    SITEMAP_SOURCE,
+    SiteCrawlReport,
+    SiteCrawlResult,
+    payload_meta_value,
+)
+from .site_issues import SiteIssueCollector
+from .web_hosts import is_same_site_host
 
 
 def issues_for_payload(url: str, payload: CrawlPayload) -> list[AuditIssue]:
+    # An error page's missing title or thin text is a symptom, not a finding.
+    if status_code(payload.redirect.final_status) >= 400:
+        return [_http_error_issue(url, payload.redirect.final_status, "Indexability")]
     issues: list[AuditIssue] = []
     issues.extend(_indexability_issues(url, payload))
     issues.extend(_meta_issues(url, payload))
@@ -86,7 +45,28 @@ def issues_for_payload(url: str, payload: CrawlPayload) -> list[AuditIssue]:
     issues.extend(_performance_issues(url, payload))
     issues.extend(_ai_visibility_issues(url, payload))
     issues.extend(_accessibility_issues(url, payload))
-    return dedupe_issues(issues)
+    return dedupe_issues(_without_restatements(issues))
+
+
+# Broad check -> prefixes of the specific findings that already say the same thing.
+_RESTATED_BY = {
+    "ai_geo.citation_stability": ("indexability.",),
+    "ai_geo.citation_images_alt": ("images.missing_alt",),
+    "ai_geo.topic_alignment": ("meta.title_missing", "content.h1_missing"),
+    "ai_geo.answer_chunking": ("content.h1_missing",),
+    "content.quality_weak": ("ai_geo.topic_depth", "content.h1_missing", "meta.title_missing"),
+}
+
+
+def _without_restatements(issues: Sequence[AuditIssue]) -> list[AuditIssue]:
+    """Drop a broad finding when its specific cause is already on the list, so
+    one defect does not read as two."""
+    ids = tuple(issue.issue_id for issue in issues)
+    return [
+        issue
+        for issue in issues
+        if issue.issue_id not in _RESTATED_BY or not any(item.startswith(_RESTATED_BY[issue.issue_id]) for item in ids)
+    ]
 
 
 def issues_for_site_report(report: SiteCrawlReport) -> list[AuditIssue]:
@@ -107,11 +87,13 @@ def issues_for_results(results: Iterable[SiteCrawlResult]) -> list[AuditIssue]:
     crawl once via ``stream_report_results`` and reuses that list here instead
     of triggering a second full payload stream."""
     issues: list[AuditIssue] = []
+    site = SiteIssueCollector()
     for result in results:
+        site.observe(result)
         issues.extend(_site_result_issues(result))
-        if result.payload:
+        if result.payload and not result.is_http_error:
             issues.extend(issues_for_payload(result.url, result.payload))
-    return dedupe_issues(issues)
+    return dedupe_issues([*issues, *site.issues()])
 
 
 def dedupe_issues(issues: Iterable[AuditIssue]) -> list[AuditIssue]:
@@ -124,22 +106,6 @@ def dedupe_issues(issues: Iterable[AuditIssue]) -> list[AuditIssue]:
         output.append(issue)
         seen.add(key)
     return output
-
-
-def severity_rank(severity: IssueSeverity) -> int:
-    return {
-        IssueSeverity.CRITICAL: 0,
-        IssueSeverity.WARNING: 1,
-        IssueSeverity.INFO: 2,
-    }[severity]
-
-
-def severity_color_role(severity: IssueSeverity) -> str:
-    return {
-        IssueSeverity.CRITICAL: "bad",
-        IssueSeverity.WARNING: "warn",
-        IssueSeverity.INFO: "info",
-    }[severity]
 
 
 def _issue_sort_key(issue: AuditIssue) -> tuple[int, str, str]:
@@ -159,24 +125,85 @@ def _site_result_issues(result: SiteCrawlResult) -> list[AuditIssue]:
                 "The URL could not be crawled.",
                 "Review the error, retry with gentle crawl settings, or check whether the URL is reachable.",
                 "Site Crawl",
-                [("Error", result.error or "Unknown error")],
+                [("Error", result.error or "Unknown error"), *_discovery_evidence(result)],
             )
         ]
-    status = _to_int(result.status)
-    if status and status >= 400:
-        return [
-            _issue(
-                "crawl.http_error",
-                IssueCategory.CRAWL,
-                IssueSeverity.CRITICAL,
-                result.url,
-                "The page fetch returned an HTTP error.",
-                "Fix the URL response or remove it from the crawl target set.",
-                "Site Crawl",
-                [("HTTP status", result.status)],
-            )
-        ]
+    if result.is_http_error:
+        return [_http_error_issue(result.url, result.status, "Site Crawl", _discovery_evidence(result))]
     return []
+
+
+def _http_error_issue(
+    url: str, status: str, source: str, found_through: Sequence[tuple[str, object]] = ()
+) -> AuditIssue:
+    reason, recommendation = (
+        (
+            "The server turned the audit away, so the page itself could not be checked.",
+            "Retry later or with gentle crawl settings. If it keeps happening, allow the audit through the "
+            "site's login, firewall or bot protection.",
+        )
+        if is_refused_link_status(status)
+        else (
+            "The page fetch returned an HTTP error.",
+            "Fix the URL response or remove it from the crawl target set.",
+        )
+    )
+    return _issue(
+        "crawl.http_error",
+        IssueCategory.CRAWL,
+        IssueSeverity.CRITICAL,
+        url,
+        reason,
+        recommendation,
+        source,
+        [("HTTP status", status), *found_through],
+    )
+
+
+def _discovery_evidence(result: SiteCrawlResult) -> list[tuple[str, object]]:
+    if not result.discovered_from:
+        return []
+    if result.discovered_from == SITEMAP_SOURCE:
+        return [("Listed in", "sitemap")]
+    return [("Linked from", result.discovered_from)]
+
+
+# Verdict -> severity, what it means, what to do. A redirect or a canonical to
+# another URL is often deliberate, and the target still gets indexed, so neither
+# ranks with a page nobody can index.
+_INDEXABILITY_ISSUES = {
+    "Not indexable": (
+        IssueSeverity.CRITICAL,
+        "The page does not answer with a success status, so it cannot be indexed.",
+        "Fix the server response, or remove the links that point here.",
+    ),
+    "Blocked by robots.txt": (
+        IssueSeverity.CRITICAL,
+        "robots.txt stops crawlers from reading the page.",
+        "Remove the matching Disallow rule if the page belongs in search. To keep it out, allow crawling and use "
+        "noindex: a blocked URL can still be indexed from links alone.",
+    ),
+    "Noindex": (
+        IssueSeverity.CRITICAL,
+        "A noindex directive keeps the page out of search results.",
+        "If that is not intended, remove noindex from the robots meta tag or the X-Robots-Tag header.",
+    ),
+    "Redirected": (
+        IssueSeverity.WARNING,
+        "The URL redirects, and search engines index its target instead.",
+        "If the move is deliberate, point internal links and the sitemap at the final URL.",
+    ),
+    "Canonicalized elsewhere": (
+        IssueSeverity.WARNING,
+        "The canonical asks search engines to index another URL instead of this one.",
+        "Check that the canonical target is the version you want in results; otherwise point it at this page.",
+    ),
+    "Indexable with warnings": (
+        IssueSeverity.WARNING,
+        "The page is indexable, but it has several canonicals or one that does not respond correctly.",
+        "Keep a single canonical per page, pointing to a URL that answers 200.",
+    ),
+}
 
 
 def _indexability_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
@@ -187,17 +214,17 @@ def _indexability_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
         payload.robots,
     )
     verdict = _row_value(rows, "Overall verdict")
-    if verdict in {"", "-", "Indexable"}:
+    if verdict not in _INDEXABILITY_ISSUES:
         return []
-    severity = IssueSeverity.WARNING if verdict == "Indexable with warnings" else IssueSeverity.CRITICAL
+    severity, reason, recommendation = _INDEXABILITY_ISSUES[verdict]
     return [
         _issue(
             f"indexability.{_slug(verdict)}",
             IssueCategory.INDEXABILITY,
             severity,
             url,
-            f"The page is reported as {verdict}.",
-            "Review robots, meta robots, canonical, redirects, and final HTTP status.",
+            reason,
+            recommendation,
             "Indexability",
             _row_evidence(rows),
         )
@@ -205,8 +232,8 @@ def _indexability_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
 
 
 def _meta_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
-    title = _meta_value(payload, "title")
-    description = _meta_value(payload, "description")
+    title = payload_meta_value(payload, "title")
+    description = payload_meta_value(payload, "description")
     issues: list[AuditIssue] = []
     if not title:
         issues.append(
@@ -234,7 +261,69 @@ def _meta_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
                 [("Meta description", "Missing")],
             )
         )
+    if not payload_meta_value(payload, "viewport"):
+        issues.append(
+            _issue(
+                "meta.viewport_missing",
+                IssueCategory.META,
+                IssueSeverity.WARNING,
+                url,
+                "The page has no viewport tag, so phones show the desktop layout zoomed out.",
+                'Add <meta name="viewport" content="width=device-width, initial-scale=1">.',
+                "Meta",
+                [("Viewport", "Missing")],
+            )
+        )
+    issues.extend(_snippet_issues(url, title, description))
     return issues
+
+
+# Google shows what fits, so a cut or thin snippet costs clicks, not rankings.
+_SNIPPET_ISSUES = (
+    (
+        "title",
+        "long",
+        "The title is wider than a search result shows.",
+        "Put the words that matter first and shorten the rest.",
+    ),
+    (
+        "title",
+        "short",
+        "The title uses little of the space a search result gives it.",
+        "Say what the page offers and for whom.",
+    ),
+    (
+        "description",
+        "long",
+        "The meta description is wider than a search result shows.",
+        "Keep the key message in the part that is visible.",
+    ),
+)
+
+
+def _snippet_issues(url: str, title: str, description: str) -> list[AuditIssue]:
+    fits = {
+        "title": (title, TITLE_SLOT, snippet_fit(title, TITLE_SLOT)),
+        "description": (description, DESCRIPTION_SLOT, snippet_fit(description, DESCRIPTION_SLOT)),
+    }
+    return [
+        _issue(
+            f"meta.{field}_{fit}",
+            IssueCategory.META,
+            IssueSeverity.INFO,
+            url,
+            reason,
+            recommendation,
+            "Meta",
+            [
+                (field.capitalize(), fits[field][0]),
+                ("Width", f"{snippet_width(fits[field][0], fits[field][1])} px"),
+                ("Visible in results", f"about {fits[field][1].max_px} px"),
+            ],
+        )
+        for field, fit, reason, recommendation in _SNIPPET_ISSUES
+        if fits[field][2] == fit
+    ]
 
 
 def _content_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
@@ -298,10 +387,10 @@ def _text_glitch_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
         _issue(
             "content.text_glitches",
             IssueCategory.CONTENT,
-            IssueSeverity.WARNING,
+            IssueSeverity.INFO,
             url,
             _text_glitch_reason(glitches),
-            "Proofread the page copy; repeated words and stray punctuation undermine content quality signals.",
+            "Proofread the page copy; repeated words and stray punctuation look careless to readers.",
             "Content quality",
             _text_glitch_evidence(glitches),
         )
@@ -329,52 +418,137 @@ def _text_glitch_evidence(glitches: dict[str, Any]) -> list[tuple[str, object]]:
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class _ImageRule:
+    issue_id: str
+    severity: IssueSeverity
+    reason: str
+    recommendation: str
+
+
+_BROKEN_IMAGE = _ImageRule(
+    "images.broken",
+    IssueSeverity.WARNING,
+    "image(s) do not load.",
+    "Fix or remove the image address.",
+)
+_MISSING_ALT = _ImageRule(
+    "images.missing_alt",
+    IssueSeverity.WARNING,
+    "image(s) have no alt attribute.",
+    'Describe the image in its alt attribute; use alt="" when it is only decorative.',
+)
+_UNOPTIMIZED_IMAGE = _ImageRule(
+    "images.diagnostic",
+    IssueSeverity.INFO,
+    "image(s) could be lighter or better declared.",
+    "Review dimensions, caching, responsive sizes, and format recommendations.",
+)
+
+
+def _image_rule(note: str) -> _ImageRule:
+    if note.startswith(LOAD_FAILURE_NOTE):
+        return _BROKEN_IMAGE
+    return _MISSING_ALT if note == MISSING_ALT_NOTE else _UNOPTIMIZED_IMAGE
+
+
 def _image_issues(url: str, rows: Iterable[Sequence[object]]) -> list[AuditIssue]:
-    issues: list[AuditIssue] = []
+    notes_by_rule: dict[_ImageRule, dict[str, list[str]]] = {
+        _BROKEN_IMAGE: {},
+        _MISSING_ALT: {},
+        _UNOPTIMIZED_IMAGE: {},
+    }
     for row in rows:
+        src = _row_cell(row, SRC_COL) or "-"
         diagnostic = _row_cell(row, DIAGNOSTIC_COL)
-        if not diagnostic or diagnostic == "OK":
-            continue
-        issues.append(
-            _issue(
-                "images.diagnostic",
-                IssueCategory.IMAGES,
-                IssueSeverity.WARNING,
-                url,
-                "An image has optimization or implementation issues.",
-                "Review dimensions, caching, responsive sizes, and format recommendations.",
-                "Images",
-                [("Image", _row_cell(row, SRC_COL) or "-"), ("Diagnostic", diagnostic)],
-            )
+        notes = [note for note in diagnostic.split(NOTE_SEPARATOR) if note not in {"", "OK"}]
+        for note in notes:
+            seen = notes_by_rule[_image_rule(note)].setdefault(src, [])
+            seen.extend([note] if note not in seen else [])
+    return [
+        _issue(
+            rule.issue_id,
+            IssueCategory.IMAGES,
+            rule.severity,
+            url,
+            f"{len(images)} {rule.reason}",
+            rule.recommendation,
+            "Images",
+            [("Image", f"{src} ({NOTE_SEPARATOR.join(notes)})") for src, notes in images.items()],
         )
-    return issues
+        for rule, images in notes_by_rule.items()
+        if images
+    ]
 
 
 def _link_issues(url: str, rows: Iterable[Sequence[object]]) -> list[AuditIssue]:
+    links = list(dict.fromkeys((_row_cell(row, 0) or "-", _row_cell(row, 4)) for row in rows))
+    broken = [(target, status) for target, status in links if is_broken_link_status(status)]
+    refused = [(target, status) for target, status in links if is_refused_link_status(status)]
+    redirected = [
+        (target, status)
+        for target, status in links
+        if status in _PERMANENT_REDIRECTS and is_same_site_host(urlparse(target).netloc, urlparse(url).netloc)
+    ]
     issues: list[AuditIssue] = []
-    for row in rows:
-        status = _to_int(_row_cell(row, 4))
-        if status and status < 400:
-            continue
+    if broken:
         issues.append(
             _issue(
                 "links.bad_status",
                 IssueCategory.LINKS,
                 IssueSeverity.WARNING,
                 url,
-                "A link returned a fetch, client, or server error.",
+                f"{len(broken)} link(s) on the page are broken.",
                 "Update, remove, or fix the linked target.",
                 "Links",
-                [("Link URL", _row_cell(row, 0) or "-"), ("Status", _row_cell(row, 4) or "0")],
+                [(_link_status_label(status), target) for target, status in broken],
+            )
+        )
+    if refused:
+        issues.append(
+            _issue(
+                "links.unverified",
+                IssueCategory.LINKS,
+                IssueSeverity.INFO,
+                url,
+                f"{len(refused)} link(s) refused the automated check, so they may still work for visitors.",
+                "Open them in a browser to confirm; many sites answer crawlers with 401, 403, 429 or 503.",
+                "Links",
+                [(_link_status_label(status), target) for target, status in refused],
+            )
+        )
+    if redirected:
+        issues.append(
+            _issue(
+                "links.internal_redirect",
+                IssueCategory.LINKS,
+                IssueSeverity.INFO,
+                url,
+                f"{len(redirected)} internal link(s) go through a permanent redirect.",
+                "Link straight to the final URL to save visitors and crawlers a request.",
+                "Links",
+                [(_link_status_label(status), target) for target, status in redirected],
             )
         )
     return issues
+
+
+_PERMANENT_REDIRECTS = {"301", "308"}
+
+
+def _link_status_label(status: str) -> str:
+    return f"HTTP {status}" if _to_int(status) else "No response"
 
 
 # v3 G14: uncrawlable pseudo-links (anchors without a working href, or
 # non-anchor elements acting as links) never surface as `_link_issues` rows —
 # `_extract_links` never sees them in the first place. One rollup issue per
 # page keeps the recap high-signal instead of one row per pseudo-link.
+# An <a> with "#" or "javascript:" is usually a menu or dialog toggle; other
+# elements dressed up as links are more likely to hide a destination.
+_LINK_LOOKALIKES = {"onclick_element", "role_link"}
+
+
 def _pseudo_link_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
     total = payload.pseudo_links.get("total")
     if not isinstance(total, int) or total <= 0:
@@ -389,7 +563,7 @@ def _pseudo_link_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
         _issue(
             "links.uncrawlable",
             IssueCategory.LINKS,
-            IssueSeverity.WARNING,
+            IssueSeverity.WARNING if _LINK_LOOKALIKES & counts.keys() else IssueSeverity.INFO,
             url,
             reason,
             "Use real <a href> links for crawlable navigation; keep JS handlers as an enhancement only.",
@@ -400,22 +574,25 @@ def _pseudo_link_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
 
 
 def _structured_data_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
-    issues = [
-        _issue(
-            "structured_data.error",
-            IssueCategory.STRUCTURED_DATA,
-            IssueSeverity.WARNING,
-            url,
-            "Structured data contains extraction or validation issues.",
-            "Review the structured data block and fix the reported error.",
-            "Structured data",
-            [("Error", error)],
-        )
-        for error in payload.schema.summary.errors
+    errors = payload.schema.summary.errors
+    incomplete = [
+        item for item in payload.schema.eligibility if item.eligibility.lower() not in {"eligible", "not detected"}
     ]
-    for item in payload.schema.eligibility:
-        if item.eligibility.lower() in {"eligible", "not detected"}:
-            continue
+    issues: list[AuditIssue] = []
+    if errors:
+        issues.append(
+            _issue(
+                "structured_data.error",
+                IssueCategory.STRUCTURED_DATA,
+                IssueSeverity.WARNING,
+                url,
+                f"Structured data has {len(errors)} error(s) that keep it out of rich results.",
+                "Review the structured data block and fix the reported error.",
+                "Structured data",
+                [("Error", error) for error in errors],
+            )
+        )
+    if incomplete and not errors:
         issues.append(
             _issue(
                 "structured_data.eligibility_incomplete",
@@ -423,16 +600,17 @@ def _structured_data_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]
                 IssueSeverity.WARNING,
                 url,
                 "Detected structured data is incomplete for a rich result opportunity.",
-                "Add the missing recommended or required fields where relevant.",
+                "Add the missing required fields.",
                 "Structured eligibility",
-                [
-                    ("Type", item.schema_type or "-"),
-                    ("Eligibility", item.eligibility),
-                    ("Missing fields", ", ".join(item.missing_fields) or "-"),
-                ],
+                [(item.schema_type or "-", _eligibility_evidence(item)) for item in incomplete],
             )
         )
     return issues
+
+
+def _eligibility_evidence(item: StructuredDataEligibility) -> str:
+    missing = ", ".join(item.missing_fields)
+    return f"{item.eligibility}; missing {missing}" if missing else item.eligibility
 
 
 def _performance_issues(url: str, payload: CrawlPayload) -> list[AuditIssue]:
@@ -537,7 +715,7 @@ def _issue(
         source=source,
         reason=reason,
         recommendation=recommendation,
-        evidence=tuple(IssueEvidence(str(label), str(value)) for label, value in evidence),
+        evidence=evidence_rows(evidence),
         url=url,
         scope=scope,
         confidence=confidence,
@@ -551,14 +729,6 @@ def _severity_from_text(value: str) -> IssueSeverity:
     if normalized in {"warning", "warn", "needs work", "medium"}:
         return IssueSeverity.WARNING
     return IssueSeverity.INFO
-
-
-def _meta_value(payload: CrawlPayload, name: str) -> str:
-    expected = name.lower()
-    for row in payload.meta:
-        if len(row) > 1 and str(row[0]).strip().lower() == expected:
-            return str(row[1]).strip()
-    return ""
 
 
 def _row_value(rows: Iterable[Sequence[object]], key: str) -> str:

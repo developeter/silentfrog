@@ -246,8 +246,8 @@ def test_ai_visibility_analyzer_marks_blocked_access_as_weak() -> None:
                     "Blocked by robots.txt: /private; Nonstandard directives detected: noai",
                 ],
                 [
-                    "Google-Extended",
-                    "google-extended",
+                    "PerplexityBot",
+                    "perplexitybot",
                     "No",
                     "noai",
                     "-",
@@ -335,6 +335,19 @@ _MIN_PAYLOAD = {
     "redirect": {"chain": ["https://example.com/"], "hops": 0, "final_status": "200", "loop": False},
     "social": {"open_graph": {}, "twitter": {}},
 }
+
+
+@pytest.mark.parametrize(
+    ("canonical", "status"),
+    [
+        ({"target": "https://example.com/", "self": True}, "good"),
+        ({}, "info"),  # no tag: the page is its own canonical
+        ({"target": "https://example.com/other", "self": False}, "warning"),
+    ],
+)
+def test_canonical_stability_only_warns_about_a_canonical_pointing_elsewhere(canonical: dict, status: str) -> None:
+    checks = build_ai_visibility_checks({**_MIN_PAYLOAD, "canonical": canonical})
+    assert next(check.status for check in checks if check.key == "citation_stability") == status
 
 
 def _payload_with_discovery(discovery: dict) -> dict:

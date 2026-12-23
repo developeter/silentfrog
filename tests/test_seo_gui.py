@@ -137,7 +137,7 @@ def _sample_payload() -> CrawlPayload:
             [
                 "https://example.com",
                 "Example anchor",
-                "Interno",
+                "Internal",
                 "follow",
                 "200",
                 "OK",
@@ -377,7 +377,7 @@ TABLE_TAB_CASES: tuple[
                 [
                     "https://example.com",
                     "Example anchor",
-                    "Interno",
+                    "Internal",
                     "follow",
                     "200",
                     "OK",
@@ -452,14 +452,6 @@ TABLE_TAB_CASES: tuple[
                 "heading_structure": "Good",
                 "verdict": "Strong",
             },
-        ),
-        {1: QtWidgets.QHeaderView.Stretch},
-    ),
-    (
-        RobotsTab,
-        (
-            "noindex",
-            {"*": [("Allow", "/"), ("Disallow", "/tmp")]},
         ),
         {1: QtWidgets.QHeaderView.Stretch},
     ),
@@ -580,14 +572,14 @@ def test_seo_window_groups_tabs_into_buckets(qtbot):
         "Performance",
         "SERP",
         "Accessibility",
-        "Tech & extraction",
+        "Tech && extraction",
     ]
     leaves = [
         win.tabs.widget(i).tabText(j) for i in range(1, win.tabs.count()) for j in range(win.tabs.widget(i).count())
     ]
     assert sorted(leaves) == sorted(expected_leaves)
     for label in expected_leaves:
-        assert win._bucketed.contains(label)
+        assert win._bucketed.contains(label.replace("&&", "&"))
     assert win._bucketed.contains("Recap")
 
 
@@ -1551,14 +1543,12 @@ def test_performance_tab_renders_summary_and_opportunities(qtbot):
     assert "Critical" in opp_html
     assert "Warning" in opp_html
 
-    offender_model = tab._offender_view.model()
-    assert offender_model is not None
-    assert offender_model.rowCount() == 2
-    assert offender_model.data(offender_model.index(0, 0)) == "JS"
-    assert offender_model.data(offender_model.index(0, 2)) == "Blocking"
-    assert offender_model.data(offender_model.index(0, 3)) == "40.0 KB"
-    assert offender_model.data(offender_model.index(1, 2)) == "Async"
-    assert offender_model.data(offender_model.index(1, 3)) == "80.0 KB"
+    # A crawl stored before heaviest_resources existed still fills the table.
+    heaviest = tab._heaviest_view.model()
+    assert [[heaviest.index(row, column).data() for column in range(5)] for row in range(heaviest.rowCount())] == [
+        ["https://example.com/app.js", "JS", "40.0 KB", "-", "Blocking"],
+        ["https://example.com/photo.jpg", "IMG", "80.0 KB", "-", "-"],
+    ]
 
 
 def test_performance_tab_renders_heaviest_resources_and_third_party_hosts(qtbot) -> None:
@@ -1595,8 +1585,8 @@ def test_performance_tab_renders_heaviest_resources_and_third_party_hosts(qtbot)
     assert hosts_model.data(hosts_model.index(0, 2)) == "117.2 KB"
     assert hosts_model.data(hosts_model.index(0, 3)) == "JS"
 
-    assert "registrable" in tab._heaviest_label.toolTip().lower()
-    assert "registrable" in tab._third_party_label.toolTip().lower()
+    assert "registrable" in tab._sections.tabToolTip(1).lower()
+    assert "registrable" in tab._sections.tabToolTip(2).lower()
 
 
 def test_performance_tab_handles_null_types_in_third_party_host(qtbot) -> None:
@@ -1632,11 +1622,6 @@ def test_performance_tab_empty_state_is_stable(qtbot) -> None:
     assert model.rowCount() == 1
     assert model.data(model.index(0, 0)) == "No major performance issues detected"
     assert model.data(model.index(0, 1)) == "OK"
-    offender_model = tab._offender_view.model()
-    assert offender_model is not None
-    assert offender_model.rowCount() == 1
-    assert offender_model.data(offender_model.index(0, 0)) == "-"
-    assert offender_model.data(offender_model.index(0, 1)) == "-"
     heaviest_model = tab._heaviest_view.model()
     assert heaviest_model is not None
     assert heaviest_model.rowCount() == 1
@@ -1900,10 +1885,10 @@ def test_serp_tab_snapshot(qtbot):
     assert tab.preview.styleSheet() == "background:#ffffff;color:#202124;border:1px solid #d0d0d0;"
     model = tab.table.model()
     assert model is not None
-    assert model.rowCount() == 8
+    assert model.rowCount() == 3
     header = tab.table.horizontalHeader()
     assert isinstance(header, QtWidgets.QHeaderView)
-    assert header.sectionResizeMode(1) == QtWidgets.QHeaderView.ResizeToContents
+    assert header.sectionResizeMode(1) == QtWidgets.QHeaderView.Stretch
 
     normalized_html = _normalize_html(tab.preview.toHtml())
     expected_html = _normalize_html(SERP_SNAPSHOT.read_text(encoding="utf-8"))

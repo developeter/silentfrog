@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .page_decoding import header_value
+
 CATEGORIES = (
     "CMS",
     "Ecommerce",
@@ -123,7 +125,7 @@ def _signature_matches(sig: TechSignature, hay: str, headers: dict[str, str], ge
         return True
     if sig.headers and _header_match(headers, sig.headers):
         return True
-    cookie = headers.get("Set-Cookie", "") if isinstance(headers, dict) else ""
+    cookie = header_value(headers, "Set-Cookie")
     return bool(sig.cookies) and any(token.lower() in cookie.lower() for token in sig.cookies)
 
 

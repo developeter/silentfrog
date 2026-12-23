@@ -258,3 +258,90 @@ async def test_trace_redirects_uses_get_fallback_for_blocked_head(monkeypatch) -
     assert status == "200"
     assert hop_count == 0
     assert is_loop is False
+
+
+# --- crawl-wide probe cache ---------------------------------------------------
+
+
+def _count_probes(monkeypatch, statuses: list[int]) -> list[str]:
+    probed: list[str] = []
+
+    async def fake_probe(_session, url, *_args, **_kwargs):
+        probed.append(url)
+        await asyncio.sleep(0)
+        return crawl_http._ProbeResponse(statuses[min(len(probed), len(statuses)) - 1], {})
+
+    monkeypatch.setattr(crawl_http, "_probe_response", fake_probe)
+    return probed
+
+
+@pytest.mark.asyncio
+async def test_a_link_repeated_across_pages_is_probed_once(monkeypatch) -> None:
+    probed = _count_probes(monkeypatch, [200])
+    options = CrawlOptions.default()
+    urls = ["https://e.com/a", "https://e.com/a#section", "https://e.com/a"]
+    with crawl_http.probe_cache_scope():
+        together = await asyncio.gather(*(crawl_http._link_status(None, url, 2, options) for url in urls))
+        with crawl_http.probe_cache_scope():  # an audit inside a crawl joins the crawl's cache
+            again = await crawl_http._link_status(None, "https://e.com/a", 2, options)
+    assert [*together, again] == [200] * 4
+    assert probed == ["https://e.com/a"]
+
+
+@pytest.mark.asyncio
+async def test_a_transient_probe_failure_gets_exactly_one_second_chance(monkeypatch) -> None:
+    probed = _count_probes(monkeypatch, [0, 0])
+    options = CrawlOptions.default()
+    with crawl_http.probe_cache_scope():
+        for _ in range(4):
+            await crawl_http._link_status(None, "https://dead.example/", 2, options)
+    assert len(probed) == 2
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_probing_page_does_not_hang_the_others(monkeypatch) -> None:
+    started = asyncio.Event()
+
+    async def never_ends(*_args, **_kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(crawl_http, "_probe_response", never_ends)
+    options = CrawlOptions.default()
+    with crawl_http.probe_cache_scope():
+        owner = asyncio.create_task(crawl_http._link_status(None, "https://e.com/", 2, options))
+        await started.wait()
+        waiter = asyncio.create_task(crawl_http._link_status(None, "https://e.com/", 2, options))
+        await asyncio.sleep(0)
+        owner.cancel()
+        assert await asyncio.wait_for(waiter, timeout=2) == 0
+
+
+def test_cache_hint_reads_max_age() -> None:
+    assert crawl_http._cache_hint({"Cache-Control": "public, max-age=86400"}) == "1d"
+
+
+def _crawl_delay(monkeypatch, delays: dict[str, float]) -> CrawlOptions:
+    monkeypatch.setattr(crawl_http, "_HOST_DELAYS", delays)
+    return CrawlOptions.from_ui(gentle_mode=True, max_parallel=4, respect_crawl_delay=True)
+
+
+def test_a_long_crawl_delay_limits_probes_to_that_host_only(monkeypatch) -> None:
+    options = _crawl_delay(monkeypatch, {"slow.example": 15.0})
+    slow = [f"https://slow.example/{n}" for n in range(10)]
+    other = [f"https://other.example/{n}" for n in range(10)]
+    assert crawl_http.affordable_probes([*slow, *other], options) == [*slow[:2], *other]
+    repeated = [slow[0], f"{slow[0]}#top", slow[0], *slow[1:]]
+    assert crawl_http.affordable_probes(repeated, options) == repeated[:4]  # one request answers the first three
+    assert crawl_http.affordable_probes(slow, CrawlOptions.default()) == slow  # delay not respected: nothing to wait
+
+
+@pytest.mark.asyncio
+async def test_the_page_download_answers_later_probes_of_its_address(monkeypatch) -> None:
+    options = _crawl_delay(monkeypatch, {"slow.example": 15.0})
+    with crawl_http.probe_cache_scope():
+        crawl_http.remember_page_fetch("https://slow.example/", 200, options, origin="https://slow.example/")
+        # No session: a real probe would fail.
+        assert await crawl_http._link_status(None, "https://slow.example/#top", 1, options) == 200
+        urls = ["https://slow.example/", *(f"https://slow.example/{n}" for n in range(9))]
+        assert crawl_http.affordable_probes(urls, options) == urls[:3]  # the known answer is free

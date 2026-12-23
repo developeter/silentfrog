@@ -42,7 +42,7 @@ def _payload(
                 [
                     "https://example.com/target",
                     "Anchor",
-                    "Interno",
+                    "Internal",
                     "follow",
                     "200",
                     "OK",
@@ -250,7 +250,8 @@ def test_export_site_crawl_report_creates_summary_and_issue_sheets(tmp_path: Pat
         assert workbook["Executive summary"]["A2"].value == "Report type"
         assert workbook["Executive summary"]["B3"].value == 3
         assert workbook["Prioritized issues"]["A1"].value == "Severity"
-        assert workbook["Prioritized issues"]["C2"].value == "https://example.com/fail"
+        first_urls = [workbook["Prioritized issues"][cell].value for cell in ("C2", "C3")]
+        assert first_urls == ["https://example.com/a", "https://example.com/fail"]  # HTTP 403, then no response
         assert workbook["Prioritized issues"]["F2"].value
         assert workbook["Affected URLs"]["A2"].value == "https://example.com/a"
         assert workbook["Content-meta actions"]["D2"].value in {

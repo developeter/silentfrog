@@ -37,7 +37,7 @@ def test_unprobed_blank_status_is_neutral_and_labelled(qtbot) -> None:
     assert _status_background(model, 0) is None  # neutral, not the red/error brush
     assert _status_display(model, 0) == "Not probed"
     # the Status note explains WHY, for a non-technical reader, plus a fuller tooltip
-    assert _note_display(model, 0) == "Not checked (profile limit)"
+    assert _note_display(model, 0) == "Not checked"
     tip = model.data(model.index(0, LinksModel._STATUS_COLUMN), Qt.ItemDataRole.ToolTipRole)
     assert tip and "Standard audit profile" in tip
 

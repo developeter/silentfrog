@@ -19,17 +19,15 @@ class AuditRecapSummary:
     info: int
     affected_urls: int
     health: str
-    detail: str
 
 
-def summarize_issues(issues: Iterable[AuditIssue], item_count: int = 1) -> AuditRecapSummary:
+def summarize_issues(issues: Iterable[AuditIssue]) -> AuditRecapSummary:
     rows = list(issues)
     critical = _count_severity(rows, IssueSeverity.CRITICAL)
     warnings = _count_severity(rows, IssueSeverity.WARNING)
     info = _count_severity(rows, IssueSeverity.INFO)
     health = _health_label(critical, warnings)
     affected_urls = len({issue.url for issue in rows if issue.url})
-    detail = _health_detail(critical, warnings, info, affected_urls, item_count)
     return AuditRecapSummary(
         total=len(rows),
         critical=critical,
@@ -37,7 +35,6 @@ def summarize_issues(issues: Iterable[AuditIssue], item_count: int = 1) -> Audit
         info=info,
         affected_urls=affected_urls,
         health=health,
-        detail=detail,
     )
 
 
@@ -72,8 +69,8 @@ class AuditRecapWidget(QtWidgets.QFrame):
         self._issues = list(issues)
         self._hints = build_hints(self._issues)
         self._item_count = item_count
-        summary = summarize_issues(self._issues, item_count=item_count)
-        self._set_health(summary.health, _summary_text(summary, item_label))
+        summary = summarize_issues(self._issues)
+        self._set_health(summary.health, _summary_text(summary, item_count, item_label))
         self._set_counts(summary.critical, summary.warnings, summary.info)
         self._render_actions()
 
@@ -140,7 +137,7 @@ class AuditRecapWidget(QtWidgets.QFrame):
         # Grouped, priority-ranked hints (G1): one row per issue type with its
         # prevalence, so a site crawl reads as "fix this first, it hits N pages"
         # instead of a flat wall of per-URL rows.
-        for hint in self._hints[:8]:
+        for hint in self._hints:
             self.action_list.addItem(self._hint_item(hint))
 
     def _hint_item(self, hint: Hint) -> QtWidgets.QListWidgetItem:
@@ -148,7 +145,8 @@ class AuditRecapWidget(QtWidgets.QFrame):
         item = QtWidgets.QListWidgetItem(f"{prefix}: {hint.headline(self._item_count)}")
         item.setData(QtCore.Qt.ItemDataRole.UserRole, hint)
         sample = f"\nExample: {hint.sample_urls[0]}" if hint.sample_urls else ""
-        item.setToolTip(f"{hint.recommendation}{sample}")
+        found = f"{hint.detail}\n" if hint.detail else ""
+        item.setToolTip(f"{found}{hint.recommendation}{sample}")
         item.setForeground(QtGui.QBrush(QtGui.QColor(_severity_text_color(hint.severity))))
         return item
 
@@ -184,21 +182,11 @@ def _health_label(critical: int, warnings: int) -> str:
     return "Healthy"
 
 
-def _health_detail(critical: int, warnings: int, info: int, affected_urls: int, item_count: int) -> str:
-    parts = [
-        f"{critical} critical",
-        f"{warnings} warnings",
-        f"{info} opportunities",
-    ]
-    if item_count > 1:
-        parts.append(f"{affected_urls} affected URLs")
-    return ", ".join(parts)
-
-
-def _summary_text(summary: AuditRecapSummary, item_label: str) -> str:
-    if summary.total:
-        return f"{summary.detail}. Review the next actions below and open details for evidence."
-    return f"No prioritized issues found for this {item_label}."
+def _summary_text(summary: AuditRecapSummary, item_count: int, item_label: str) -> str:
+    if not summary.total:
+        return f"No prioritized issues found for this {item_label}."
+    reach = f"{summary.affected_urls} of {item_count} pages have something to improve. " if item_count > 1 else ""
+    return f"{reach}Worst first; double-click a line to see the evidence."
 
 
 def _count_style(severity: IssueSeverity) -> str:

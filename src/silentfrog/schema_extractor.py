@@ -13,31 +13,13 @@ import bs4
 from bs4 import BeautifulSoup
 
 from .crawler_utils import _attr, as_tag
+from .markup_items import microdata_items, rdfa_items
+from .schema_rules import AUDITED_TYPES, audited_type, is_mention, recommendations, required_errors, type_names
 
 Tag = bs4.element.Tag
 
-# Safe import of extruct (fallback if lxml is broken). `extruct` is now a
-# runtime dep (pyproject), so this guard only fires on a broken install.
-try:
-    import extruct  # type: ignore[import]  # upstream lacks type hints
-
-    USE_EXTRUCT = True
-except Exception:
-    USE_EXTRUCT = False
-
 DEBUG_SCHEMA = os.environ.get("SILENTFROG_DEBUG", "").lower() in ("1", "true", "yes", "y")
 _SCHEMA_LOGGER = logging.getLogger("silentfrog.schema")
-_SCHEMA_ELIGIBILITY_TYPES = [
-    ("breadcrumblist", "BreadcrumbList"),
-    ("product", "Product"),
-    ("article", "Article"),
-    ("faqpage", "FAQPage"),
-    ("organization", "Organization"),
-    ("localbusiness", "LocalBusiness"),
-    ("person", "Person"),
-    ("howto", "HowTo"),
-    ("website", "WebSite"),
-]
 
 
 def _log_schema(msg: str) -> None:
@@ -46,23 +28,7 @@ def _log_schema(msg: str) -> None:
 
 
 def _schema_primary_type(value: Any) -> str:
-    candidate = ""
-    if isinstance(value, str):
-        candidate = value
-    elif isinstance(value, list):
-        for part in value:
-            if isinstance(part, str) and part.strip():
-                candidate = part
-                break
-    if not candidate:
-        return ""
-    text = candidate.strip()
-    if not text:
-        return ""
-    for sep in ("#", "/"):
-        if sep in text:
-            text = text.rsplit(sep, 1)[-1]
-    return text.strip()
+    return next(iter(type_names(value)), "")
 
 
 def _schema_block_label(index: int, obj: dict[str, Any]) -> str:
@@ -74,185 +40,6 @@ def _schema_block_label(index: int, obj: dict[str, Any]) -> str:
     if via:
         label += f" via {via}"
     return label
-
-
-def _schema_normalize_entries(value: Any) -> list[Any]:
-    if isinstance(value, list):
-        return value
-    if isinstance(value, tuple):
-        return list(value)
-    if value is None:
-        return []
-    return [value]
-
-
-def _schema_validate_breadcrumb(obj: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    entries = obj.get("itemListElement")
-    if not entries:
-        errors.append("missing itemListElement")
-        return errors
-
-    normalized = _schema_normalize_entries(entries)
-    for idx, entry in enumerate(normalized, start=1):
-        if not isinstance(entry, dict):
-            errors.append(f"itemListElement[{idx}] is not an object")
-            continue
-        target = entry.get("item") or entry.get("itemId") or entry.get("url")
-        # Google allows the nested form `item: {"@id": ..., "name": ...}`
-        # where the name lives INSIDE the item object. Read name from there
-        # too, otherwise valid (Google-recommended) breadcrumbs are wrongly
-        # flagged as "missing name".
-        name = entry.get("name")
-        if isinstance(target, dict):
-            name = name or target.get("name")
-            target = target.get("@id") or target.get("url")
-        if "position" not in entry:
-            errors.append(f"itemListElement[{idx}] missing position")
-        if not name:
-            errors.append(f"itemListElement[{idx}] missing name")
-        if not target:
-            errors.append(f"itemListElement[{idx}] missing item url")
-    return errors
-
-
-def _schema_validate_product(obj: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    if not obj.get("name"):
-        errors.append("missing name")
-    if not obj.get("description"):
-        errors.append("missing description")
-    if not obj.get("image"):
-        errors.append("missing image")
-
-    offers = obj.get("offers")
-    if not offers:
-        errors.append("missing offers")
-        return errors
-
-    have_price, have_currency = _schema_offer_flags(_schema_normalize_entries(offers))
-    if not have_price:
-        errors.append("missing offers.price")
-    if not have_currency:
-        errors.append("missing offers.priceCurrency")
-    return errors
-
-
-def _schema_offer_flags(offers: list[Any]) -> tuple[bool, bool]:
-    have_price = False
-    have_currency = False
-    for offer in offers:
-        if not isinstance(offer, dict):
-            continue
-        price_spec = offer.get("priceSpecification")
-        if isinstance(price_spec, dict):
-            if price_spec.get("price") or price_spec.get("minPrice") or price_spec.get("lowPrice"):
-                have_price = True
-            if price_spec.get("priceCurrency"):
-                have_currency = True
-        if offer.get("price") or offer.get("lowPrice") or offer.get("highPrice"):
-            have_price = True
-        if offer.get("priceCurrency"):
-            have_currency = True
-    return have_price, have_currency
-
-
-def _schema_validate_article(obj: dict[str, Any]) -> list[str]:
-    checks = [
-        (not obj.get("headline"), "missing headline"),
-        (not obj.get("image"), "missing image"),
-        (not obj.get("datePublished"), "missing datePublished"),
-        (not obj.get("author"), "missing author"),
-    ]
-    return [message for failed, message in checks if failed]
-
-
-def _schema_validate_faq_page(obj: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    entries = _schema_normalize_entries(obj.get("mainEntity"))
-    if not entries:
-        return ["missing mainEntity"]
-
-    for idx, entry in enumerate(entries, start=1):
-        if not isinstance(entry, dict):
-            errors.append(f"mainEntity[{idx}] is not an object")
-            continue
-        if not entry.get("name"):
-            errors.append(f"mainEntity[{idx}] missing name")
-        answer = entry.get("acceptedAnswer")
-        if not isinstance(answer, dict):
-            errors.append(f"mainEntity[{idx}] missing acceptedAnswer")
-            continue
-        if not (answer.get("text") or answer.get("answerExplanation")):
-            errors.append(f"mainEntity[{idx}] missing acceptedAnswer.text")
-    return errors
-
-
-def _schema_validate_organization(obj: dict[str, Any]) -> list[str]:
-    checks = [
-        (not obj.get("name"), "missing name"),
-        (not obj.get("url"), "missing url"),
-        (not obj.get("logo"), "missing logo"),
-    ]
-    return [message for failed, message in checks if failed]
-
-
-def _schema_validate_local_business(obj: dict[str, Any]) -> list[str]:
-    checks = [
-        (not obj.get("name"), "missing name"),
-        (not obj.get("address"), "missing address"),
-        (not obj.get("telephone"), "missing telephone"),
-    ]
-    return [message for failed, message in checks if failed]
-
-
-def _schema_validate_person(obj: dict[str, Any]) -> list[str]:
-    checks = [
-        (not obj.get("name"), "missing name"),
-    ]
-    return [message for failed, message in checks if failed]
-
-
-def _schema_validate_how_to_step(idx: int, step: Any) -> list[str]:
-    if not isinstance(step, dict):
-        return [f"step[{idx}] is not an object"]
-    if step.get("text") or step.get("name") or step.get("itemListElement"):
-        return []
-    return [f"step[{idx}] missing text or name"]
-
-
-def _schema_validate_how_to(obj: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    if not obj.get("name"):
-        errors.append("missing name")
-    steps = _schema_normalize_entries(obj.get("step"))
-    if not steps:
-        errors.append("missing step")
-        return errors
-    for idx, step in enumerate(steps, start=1):
-        errors.extend(_schema_validate_how_to_step(idx, step))
-    return errors
-
-
-def _schema_validate_website(obj: dict[str, Any]) -> list[str]:
-    checks = [
-        (not obj.get("name"), "missing name"),
-        (not obj.get("url"), "missing url"),
-    ]
-    return [message for failed, message in checks if failed]
-
-
-_SCHEMA_VALIDATORS: dict[str, Any] = {
-    "breadcrumblist": _schema_validate_breadcrumb,
-    "product": _schema_validate_product,
-    "article": _schema_validate_article,
-    "faqpage": _schema_validate_faq_page,
-    "organization": _schema_validate_organization,
-    "localbusiness": _schema_validate_local_business,
-    "person": _schema_validate_person,
-    "howto": _schema_validate_how_to,
-    "website": _schema_validate_website,
-}
 
 
 @dataclass
@@ -276,50 +63,40 @@ def _unique_text(values: list[str]) -> list[str]:
     return ordered
 
 
+def _eligibility_row(label: str, matches: list[dict[str, Any]]) -> dict[str, Any]:
+    if not matches:
+        return {
+            "type": label,
+            "detected": False,
+            "count": 0,
+            "eligibility": "Not detected",
+            "missing_fields": [],
+            "warnings": [],
+        }
+    valid_blocks = sum(1 for block in matches if not block.get("_schema_errors"))
+    warnings: list[str] = []
+    if valid_blocks and valid_blocks < len(matches):
+        warnings.append(f"{len(matches) - valid_blocks} block(s) need fixes")
+    if not valid_blocks:
+        warnings.append("Missing required fields")
+    warnings.extend(note for block in matches for note in recommendations(block))
+    return {
+        "type": label,
+        "detected": True,
+        "count": len(matches),
+        "eligibility": "Eligible" if valid_blocks else "Incomplete",
+        "missing_fields": _unique_text([error for block in matches for error in block.get("_schema_errors", [])]),
+        "warnings": _unique_text(warnings),
+    }
+
+
 def _schema_build_eligibility(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    indexed: dict[str, list[dict[str, Any]]] = {key: [] for key, _ in _SCHEMA_ELIGIBILITY_TYPES}
+    indexed: dict[str, list[dict[str, Any]]] = {key: [] for key in AUDITED_TYPES}
     for block in blocks:
-        schema_type = _schema_primary_type(block.get("@type")).lower()
-        if schema_type in indexed:
-            indexed[schema_type].append(block)
-
-    rows: list[dict[str, Any]] = []
-    for key, label in _SCHEMA_ELIGIBILITY_TYPES:
-        matches = indexed[key]
-        if not matches:
-            rows.append(
-                {
-                    "type": label,
-                    "detected": False,
-                    "count": 0,
-                    "eligibility": "Not detected",
-                    "missing_fields": [],
-                    "warnings": [],
-                }
-            )
-            continue
-
-        valid_blocks = sum(1 for block in matches if not block.get("_schema_errors"))
-        missing_fields = _unique_text([error for block in matches for error in block.get("_schema_errors", [])])
-        warnings: list[str] = []
-        if len(matches) > 1:
-            warnings.append(f"{len(matches)} blocks detected")
-        if valid_blocks and valid_blocks < len(matches):
-            warnings.append(f"{len(matches) - valid_blocks} block(s) need fixes")
-        if not valid_blocks and missing_fields:
-            warnings.append("Missing required fields")
-
-        rows.append(
-            {
-                "type": label,
-                "detected": True,
-                "count": len(matches),
-                "eligibility": "Eligible" if valid_blocks else "Incomplete",
-                "missing_fields": missing_fields,
-                "warnings": _unique_text(warnings),
-            }
-        )
-    return rows
+        key = audited_type(block.get("@type"))
+        if key and not is_mention(block):
+            indexed[key].append(block)
+    return [_eligibility_row(label, indexed[key]) for key, label in AUDITED_TYPES.items()]
 
 
 def _schema_add_flat(state: _SchemaState, obj: dict[str, Any], via: str) -> None:
@@ -382,32 +159,24 @@ def _walk_jsonld(obj: Any) -> list[dict]:
     return out
 
 
+_STRING_OR_BRACE = re.compile(r"""\"(?:\\.|[^"\\])*\"|'(?:\\.|[^'\\])*'|[{}]""", re.S)
+
+
 def _find_json_objects(text: str) -> list[str]:
+    """Outermost ``{...}`` spans of a script; braces inside strings do not count."""
     out: list[str] = []
     depth = 0
-    start = -1
-    quote = ""
-    escaped = False
-    for index, char in enumerate(text):
-        if quote:
-            escaped = char == "\\" and not escaped
-            if char == quote and not escaped:
-                quote = ""
-            continue
-        if char in ("'", '"'):
-            quote = char
-            escaped = False
-            continue
-        if char == "{":
+    start = 0
+    for token in _STRING_OR_BRACE.finditer(text):
+        if token[0] == "{":
+            start = start if depth else token.start()
             depth += 1
-            if depth == 1:
-                start = index
             continue
-        if char != "}":
+        if token[0] != "}" or not depth:
             continue
         depth -= 1
-        if depth == 0 and start >= 0:
-            out.append(text[start : index + 1])
+        if not depth:
+            out.append(text[start : token.end()])
     return out
 
 
@@ -421,58 +190,7 @@ def _is_schema_jsonld_script(node: Tag) -> bool:
     return "schema" in f"{ident} {class_text}".lower()
 
 
-def _is_within_other(scope: Tag, node: Tag, attr: str) -> bool:
-    parent = node.parent
-    while isinstance(parent, Tag) and parent is not scope:
-        if parent.has_attr(attr):
-            return True
-        parent = parent.parent
-    return False
-
-
-def _microdata_bs(soup: BeautifulSoup) -> list[dict]:
-    out: list[dict] = []
-    for scope in soup.find_all(attrs={"itemscope": True}):
-        if not isinstance(scope, Tag):
-            continue
-        type_tokens = _attr(scope, "itemtype").split()
-        item: dict[str, Any] = {"@type": type_tokens[0] if type_tokens else "Thing"}
-        for prop in scope.find_all(attrs={"itemprop": True}):
-            if not isinstance(prop, Tag) or _is_within_other(scope, prop, "itemscope"):
-                continue
-            value = (
-                _attr(prop, "content") or _attr(prop, "href") or _attr(prop, "src") or " ".join(prop.stripped_strings)
-            )
-            for key in _attr(prop, "itemprop").split():
-                if key:
-                    item[key] = value
-        out.append(item)
-    return out
-
-
-def _rdfa_bs(soup: BeautifulSoup) -> list[dict]:
-    out: list[dict] = []
-    for root in soup.find_all(attrs={"typeof": True}):
-        if not isinstance(root, Tag):
-            continue
-        schema_type = _attr(root, "typeof").strip() or _attr(root, "vocab").strip() or "Thing"
-        item: dict[str, Any] = {"@type": schema_type}
-        for prop in root.find_all(attrs={"property": True}):
-            if not isinstance(prop, Tag) or _is_within_other(root, prop, "typeof"):
-                continue
-            key = _attr(prop, "property").strip()
-            if not key:
-                continue
-            value = (
-                _attr(prop, "content") or _attr(prop, "href") or _attr(prop, "src") or " ".join(prop.stripped_strings)
-            )
-            item[key] = value
-        out.append(item)
-    return out
-
-
-def _collect_manual_jsonld(state: _SchemaState, html_text: str) -> None:
-    soup = BeautifulSoup(html_text, "html.parser")
+def _collect_manual_jsonld(state: _SchemaState, soup: BeautifulSoup) -> None:
     parsed_count = 0
     raw_bad = 0
     for node in soup.find_all("script"):
@@ -497,8 +215,7 @@ def _collect_manual_jsonld(state: _SchemaState, html_text: str) -> None:
     _log_schema(f"manual json-ld blocks parsed={parsed_count}, raw_bad={raw_bad}")
 
 
-def _collect_heuristic_jsonld(state: _SchemaState, html_text: str) -> None:
-    soup = BeautifulSoup(html_text, "html.parser")
+def _collect_heuristic_jsonld(state: _SchemaState, soup: BeautifulSoup) -> None:
     hits = 0
     for script_node in soup.find_all("script"):
         script = as_tag(script_node)
@@ -522,63 +239,15 @@ def _collect_heuristic_jsonld(state: _SchemaState, html_text: str) -> None:
         _log_schema(f"heuristic nested json-ld nodes found={hits}")
 
 
-def _extract_extruct(html_text: str, response_url: str, syntaxes: list[str]) -> dict[str, Any]:
-    def _extract_lxml() -> dict[str, Any]:
-        data = extruct.extract(html_text, base_url=response_url, syntaxes=syntaxes, uniform=True)  # type: ignore[arg-type]
-        _log_schema("extruct:lxml ok")
-        return data
-
-    def _extract_html5lib() -> dict[str, Any]:
-        from extruct.utils import parse_html as _parse_html  # type: ignore[import]
-
-        tree = _parse_html(html_text, treebuilder="html5lib")
-        data = extruct.extract(tree, base_url=response_url, syntaxes=syntaxes, uniform=True)  # type: ignore[arg-type]
-        _log_schema("extruct:html5lib ok")
-        return data
-
-    try:
-        data = _extract_lxml()
-    except Exception as exc:
-        _log_schema(f"extruct:lxml error: {exc!r}")
-        data = {}
-    if any(data.get(key) for key in syntaxes):
-        return data
-    try:
-        return _extract_html5lib()
-    except Exception as exc:
-        _log_schema(f"extruct:html5lib error: {exc!r}")
-        return {}
+def _collect_markup_items(state: _SchemaState, soup: BeautifulSoup, response_url: str) -> None:
+    for syntax, read_items in (("microdata", microdata_items), ("rdfa", rdfa_items)):
+        for item in read_items(soup, response_url):
+            _schema_add_flat(state, item, syntax)
 
 
-def _collect_extruct_items(state: _SchemaState, html_text: str, response_url: str, syntaxes: list[str]) -> None:
-    if not USE_EXTRUCT:
-        return
-    data = _extract_extruct(html_text, response_url, syntaxes)
-    for syntax in syntaxes:
-        items = data.get(syntax) or []
-        for item in items:
-            if isinstance(item, dict):
-                _schema_add_flat(state, item, syntax)
-        if items:
-            _log_schema(f"extruct:{syntax} -> {len(items)} items")
-
-
-def _collect_bs_fallbacks(state: _SchemaState, html_text: str) -> None:
-    soup = BeautifulSoup(html_text, "html.parser")
-    if not any(obj.get("_extracted_via") == "microdata" for obj in state.collected if isinstance(obj, dict)):
-        for item in _microdata_bs(soup):
-            _schema_add_flat(state, item, "microdata")
-        _log_schema("fallback: microdata added")
-    if not any(obj.get("_extracted_via") == "rdfa" for obj in state.collected if isinstance(obj, dict)):
-        for item in _rdfa_bs(soup):
-            _schema_add_flat(state, item, "rdfa")
-        _log_schema("fallback: rdfa added")
-
-
-def _collect_raw_jsonld_fallback(state: _SchemaState, html_text: str) -> None:
+def _collect_raw_jsonld_fallback(state: _SchemaState, soup: BeautifulSoup) -> None:
     if state.collected:
         return
-    soup = BeautifulSoup(html_text, "html.parser")
     fallback_blocks: list[dict[str, Any]] = []
     for script in soup.find_all("script", {"type": "application/ld+json"}):
         raw = script.get_text(strip=True) or ""
@@ -601,16 +270,19 @@ def _schema_clean_signature(obj: dict[str, Any]) -> str:
     return json.dumps(clean, sort_keys=True, ensure_ascii=False, default=str)
 
 
-def _schema_nested_signatures(obj: dict[str, Any]) -> set[str]:
+def _schema_nested_signatures(obj: dict[str, Any], known: dict[int, str]) -> set[str]:
     """Content signatures of every @type-bearing dict STRICTLY inside obj's
-    property values (i.e. its nested component objects)."""
+    property values (i.e. its nested component objects). ``known`` keeps them by
+    object id: blocks share their nested objects, so each is serialised once."""
     found: set[str] = set()
     stack: list[Any] = [value for key, value in obj.items() if key not in _SCHEMA_INJECTED_KEYS]
     while stack:
         current = stack.pop()
         if isinstance(current, dict):
             if "@type" in current:
-                found.add(_schema_clean_signature(current))
+                signature = known.get(id(current)) or _schema_clean_signature(current)
+                known[id(current)] = signature
+                found.add(signature)
             stack.extend(current.values())
         elif isinstance(current, list):
             stack.extend(current)
@@ -624,9 +296,10 @@ def _classify_schema_nesting(blocks: list[dict[str, Any]]) -> None:
     They stay surfaced (the user wants to see them) but the UI groups them
     under their parent instead of treating them as independent blocks."""
     nested_parent: dict[str, str] = {}
+    known_signatures: dict[int, str] = {}
     for parent in blocks:
         parent_label = _schema_primary_type(parent.get("@type")) or "block"
-        for child_sig in _schema_nested_signatures(parent):
+        for child_sig in _schema_nested_signatures(parent, known_signatures):
             nested_parent.setdefault(child_sig, parent_label)
     for block in blocks:
         signature = _schema_clean_signature(block)
@@ -647,13 +320,7 @@ def _schema_block_issues(obj: dict[str, Any]) -> list[str]:
             ("@type" not in obj and "@raw" not in obj, "JSON-LD missing @type"),
         ]
         issues.extend(message for condition, message in checks if condition)
-    if via_lower == "microdata" and "@type" not in obj:
-        issues.append("Microdata item missing @type")
-    if via_lower == "rdfa" and "@type" not in obj:
-        issues.append("RDFa item missing @type")
-    validator = _SCHEMA_VALIDATORS.get(_schema_primary_type(obj.get("@type")).lower())
-    if validator:
-        issues.extend(validator(obj))
+    issues.extend(required_errors(obj))
     return sorted(set(issues))
 
 
@@ -681,21 +348,20 @@ def _schema_summary(state: _SchemaState, aggregate: list[str]) -> dict[str, Any]
 
 
 def _extract_schema_all(html_text: str, response_url: str) -> dict[str, Any]:
-    syntaxes = ["json-ld", "microdata", "opengraph", "microformat", "rdfa"]
     state = _SchemaState()
+    soup = BeautifulSoup(html_text, "html.parser")
     try:
-        _collect_manual_jsonld(state, html_text)
+        _collect_manual_jsonld(state, soup)
     except Exception as exc:
         _log_schema(f"manual json-ld error: {exc!r}")
 
     try:
-        _collect_heuristic_jsonld(state, html_text)
+        _collect_heuristic_jsonld(state, soup)
     except Exception as exc:
         _log_schema(f"heuristic json-ld error: {exc!r}")
 
-    _collect_extruct_items(state, html_text, response_url, syntaxes)
-    _collect_bs_fallbacks(state, html_text)
-    _collect_raw_jsonld_fallback(state, html_text)
+    _collect_markup_items(state, soup, response_url)
+    _collect_raw_jsonld_fallback(state, soup)
 
     dict_blocks = [obj for obj in state.collected if isinstance(obj, dict)]
     _classify_schema_nesting(dict_blocks)

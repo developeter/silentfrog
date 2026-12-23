@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -37,12 +36,14 @@ from .integrations.google.rich_results import RichResultsReport
 from .integrations.google.types import Ga4Metrics, GscMetrics
 from .integrations.semrush.checks import build_semrush_authority_checks
 from .integrations.semrush.types import SemrushMetrics
+from .parsers_meta import TRAINING_ONLY_AGENT_TOKENS
 from .perf_crux import CruxData
 from .perf_vitals import WebVitals, build_performance_checks
 from .render_diff import RenderDiff, build_render_diff_check
 from .research_evidence import attach_evidence
 from .seo_basics import SeoBasicsPayload, build_seo_basics_checks
 from .structure_signals import StructurePayload, build_structure_checks
+from .wording import wording_overlap
 
 AI_VISIBILITY_AREAS = (
     "Access",
@@ -79,7 +80,6 @@ _STATUS_ALIASES = {
 _VERDICT_STRONG = "Strong"
 _VERDICT_NEEDS_WORK = "Needs work"
 _VERDICT_WEAK = "Weak"
-_WORD_RE = re.compile(r"[^\W\d_]+(?:['\u2019-][^\W\d_]+)*", re.UNICODE)
 _SOCIAL_TITLE_SIMILARITY = 0.6
 _ENTITY_SCHEMA_TYPES = {"organization", "localbusiness", "product", "article", "person", "service"}
 _RICH_SCHEMA_TYPES = {
@@ -91,6 +91,11 @@ _RICH_SCHEMA_TYPES = {
     "breadcrumblist",
     "howto",
     "website",
+    "recipe",
+    "event",
+    "videoobject",
+    "jobposting",
+    "softwareapplication",
 }
 _AI_VISIBILITY_SUMMARY_TOOLTIP = (
     "AI Visibility combines five signals: Access, Topic clarity, Answerability, Citation readiness, "
@@ -112,6 +117,8 @@ _AI_VISIBILITY_CHECK_TOOLTIPS = {
         "Checks whether the audited AI and search-facing agents can fetch the page URL.\n\n"
         "Best practice: allow the official user-agent tokens you want in robots.txt and avoid "
         "blocking them with conflicting path rules.\n\n"
+        "Crawlers that only collect training data (GPTBot, ClaudeBot, Google-Extended, CCBot and similar) are "
+        "listed separately: blocking them is a choice and does not remove the page from AI answers.\n\n"
         "Claude note: Anthropic's Claude web search appears to draw on Brave's index per reporting "
         "(TechCrunch, Mar 2025) — reported, not officially confirmed, and subject to change. If Claude "
         "citations matter, verify Brave indexing separately."
@@ -146,7 +153,7 @@ _AI_VISIBILITY_CHECK_TOOLTIPS = {
     ),
     "citation_schema": (
         "Checks whether supported structured data helps machines interpret the page and its main entity.\n\n"
-        "Best practice: provide valid Organization, Article, Product, FAQ, or Breadcrumb schema when relevant.\n\n"
+        "Best practice: provide valid Organization, Article, Product, or Breadcrumb schema when relevant.\n\n"
         "Breadcrumb note: BreadcrumbList is a Google rich-result type (Google Search Central) — valid "
         "breadcrumb markup is eligible for the breadcrumb rich result."
     ),
@@ -215,7 +222,7 @@ _AI_VISIBILITY_CHECK_TOOLTIPS = {
     ),
     "access_llms_txt_conformance": (
         "Checks whether an EXISTING llms.txt follows the llmstxt.org conventions: an H1 title, "
-        "a blockquote summary, and H2 sections whose bullet lines are `- Label: URL` link entries.\n\n"
+        "a blockquote summary, and H2 sections whose bullet lines are `- [Label](URL): description` links.\n\n"
         "This is a conformance check, not a presence check (see access_llms_txt): only emitted "
         "when llms.txt is present. A missing title, missing summary, or an empty section => "
         "warning. It never runs on absent files, and it does not fetch or validate the linked URLs."
@@ -615,17 +622,6 @@ def build_ai_visibility_summary(
     )
 
 
-def _token_set(value: str) -> set[str]:
-    return {token.casefold() for token in _WORD_RE.findall(value or "")}
-
-
-def _overlap_ratio(left: str, right: str) -> float:
-    left_tokens = _token_set(left)
-    right_tokens = _token_set(right)
-    smallest = min(len(left_tokens), len(right_tokens)) or 0
-    return len(left_tokens & right_tokens) / smallest if smallest else 0.0
-
-
 def _payload_mapping(value: CrawlPayload | Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(value, CrawlPayload):
         return value.to_mapping()
@@ -663,15 +659,14 @@ def _first_h1(header_rows: list[list[str]]) -> str:
     return next((row[1].strip() for row in header_rows if len(row) > 1 and row[0].strip().lower() == "h1"), "")
 
 
-def _schema_type_sets(schema: StructuredDataPayload) -> tuple[set[str], set[str], set[str]]:
-    all_types = {entry.schema_type.casefold() for entry in schema.eligibility if entry.schema_type}
+def _schema_type_sets(schema: StructuredDataPayload) -> tuple[set[str], set[str]]:
     eligible = {
         entry.schema_type.casefold()
         for entry in schema.eligibility
         if entry.schema_type and entry.eligibility.casefold() == "eligible"
     }
     detected = {entry.schema_type.casefold() for entry in schema.eligibility if entry.schema_type and entry.detected}
-    return all_types, eligible, detected
+    return eligible, detected
 
 
 def _check(
@@ -685,7 +680,7 @@ def _check(
     return AiVisibilityCheck(
         area=area,
         check=check,
-        status=normalize_ai_visibility_status(status),
+        status=status,
         details=details,
         recommendation=recommendation,
         key=key,
@@ -705,18 +700,22 @@ def _build_access_checks(ai_rows: list[list[str]]) -> list[AiVisibilityCheck]:
             )
         ]
 
-    blocked = [row[0] for row in ai_rows if len(row) > 5 and row[5] == "Blocked"]
+    all_blocked = [row for row in ai_rows if len(row) > 5 and row[5] == "Blocked"]
+    training_blocked = [row[0] for row in all_blocked if row[1] in TRAINING_ONLY_AGENT_TOKENS]
+    blocked = [row[0] for row in all_blocked if row[1] not in TRAINING_ONLY_AGENT_TOKENS]
     limited = [row[0] for row in ai_rows if len(row) > 5 and row[5] == "Limited"]
     allowed = [row[0] for row in ai_rows if len(row) > 5 and row[5] == "Allowed"]
     search_controls = [row[4] for row in ai_rows if len(row) > 4 and row[4] != "-"]
     nonstandard_directives = [row[3] for row in ai_rows if len(row) > 3 and row[3] != "-"]
-    status = "good" if not blocked and not limited else "warning"
-    status = "critical" if blocked else status
-    details = (
-        f"Allowed: {', '.join(allowed) or '-'}; "
-        f"Limited: {', '.join(limited) or '-'}; "
-        f"Blocked: {', '.join(blocked) or '-'}."
+    levels = ((blocked, "critical"), (limited, "warning"), (training_blocked, "info"))
+    status = next((level for agents, level in levels if agents), "good")
+    groups = (
+        ("Blocked", blocked),
+        ("Limited", limited),
+        ("Blocked, training only", training_blocked),
+        ("Allowed", allowed),
     )
+    details = "; ".join(f"{label}: {', '.join(agents)}" for label, agents in groups if agents) + "."
     access_check = _check(
         "Access",
         "Audited AI and search agents can access the page",
@@ -741,17 +740,18 @@ def _build_access_checks(ai_rows: list[list[str]]) -> list[AiVisibilityCheck]:
     return [access_check, controls_check]
 
 
+_TITLE_H1_STATUS = {"Exact match": "good", "Aligned": "good", "Different": "info"}
+
+
 def _build_topic_clarity_checks(
     quality: ContentQuality,
     title: str,
     h1: str,
 ) -> list[AiVisibilityCheck]:
-    alignment_status = (
-        "good"
-        if quality.title_present and quality.h1_count == 1 and quality.title_h1_alignment in {"Aligned", "Exact match"}
-        else "warning"
-    )
-    alignment_status = "critical" if not quality.title_present or quality.h1_count == 0 else alignment_status
+    # A slogan as H1 is a normal choice, above all on home pages: worth a look, not a defect.
+    alignment_status = _TITLE_H1_STATUS.get(quality.title_h1_alignment, "warning")
+    if not quality.title_present:
+        alignment_status = "critical"
     topic_alignment = _check(
         "Topic clarity",
         "The page states a clear primary topic",
@@ -795,9 +795,10 @@ def _build_answerability_checks(quality: ContentQuality) -> list[AiVisibilityChe
         "answer_intro",
     )
     chunking_status = (
-        "good" if quality.heading_structure == "Good" and quality.substantial_paragraph_count >= 2 else "warning"
+        "good"
+        if quality.heading_structure in {"Good", "Multiple H1s"} and quality.substantial_paragraph_count >= 2
+        else "warning"
     )
-    chunking_status = "critical" if quality.heading_structure in {"Missing H1", "Multiple H1s"} else chunking_status
     chunking_check = _check(
         "Answerability",
         "The content is easy to chunk into answerable sections",
@@ -820,7 +821,7 @@ def _build_citation_checks(
     redirect: RedirectInfo,
     meta_robots: str,
 ) -> list[AiVisibilityCheck]:
-    all_types, eligible_types, detected_types = _schema_type_sets(schema)
+    eligible_types, detected_types = _schema_type_sets(schema)
     schema_status = "good" if eligible_types & _RICH_SCHEMA_TYPES else "warning"
     schema_status = (
         "critical" if detected_types & _RICH_SCHEMA_TYPES and not eligible_types & _RICH_SCHEMA_TYPES else schema_status
@@ -831,10 +832,10 @@ def _build_citation_checks(
         schema_status,
         "Eligible schema: {eligible}; Detected schema: {detected}; Summary errors: {errors}.".format(
             eligible=", ".join(sorted(eligible_types)) or "-",
-            detected=", ".join(sorted(detected_types or all_types)) or "-",
+            detected=", ".join(sorted(detected_types)) or "-",
             errors=", ".join(schema.summary.errors[:3]) or "-",
         ),
-        "Add or complete supported schema such as Organization, Article, Product, FAQ, or Breadcrumb.",
+        "Add or complete supported schema such as Organization, Article, Product, or Breadcrumb.",
         "citation_schema",
     )
     social_cards = (social.open_graph, social.twitter)
@@ -850,11 +851,14 @@ def _build_citation_checks(
         "citation_social",
     )
     meta_directives = {part.strip().lower() for part in str(meta_robots or "").split(",") if part.strip()}
-    stability_status = "good"
+    # A page without a canonical tag is its own canonical, so only a tag that
+    # points elsewhere is a defect.
+    canonicalized_elsewhere = bool(canonical.target) and not canonical.is_self
+    stability_status = "good" if canonical.is_self else "info"
+    if redirect.hops > 0 or canonicalized_elsewhere or canonical.multiple:
+        stability_status = "warning"
     if "noindex" in meta_directives:
         stability_status = "critical"
-    elif redirect.hops > 0 or not canonical.is_self or canonical.multiple:
-        stability_status = "warning"
     stability_check = _check(
         "Citation readiness",
         "The page is a stable canonical source",
@@ -876,12 +880,8 @@ def _build_entity_checks(
     social: SocialPayload,
 ) -> list[AiVisibilityCheck]:
     social_titles = [card.title for card in (social.open_graph, social.twitter) if card.title]
-    title_matches = [_overlap_ratio(title, social_title) >= _SOCIAL_TITLE_SIMILARITY for social_title in social_titles]
-    naming_status = (
-        "good"
-        if title and h1 and _overlap_ratio(title, h1) >= _SOCIAL_TITLE_SIMILARITY and all(title_matches or [True])
-        else "warning"
-    )
+    title_matches = [wording_overlap(title, social_title) >= _SOCIAL_TITLE_SIMILARITY for social_title in social_titles]
+    naming_status = "good" if title and all(title_matches) else "warning"
     naming_check = _check(
         "Entity clarity",
         "Naming is consistent across the page and social metadata",
@@ -895,7 +895,7 @@ def _build_entity_checks(
         "Keep the main page title, H1, and social titles focused on the same entity or topic wording.",
         "entity_naming",
     )
-    all_types, eligible_types, detected_types = _schema_type_sets(schema)
+    eligible_types, detected_types = _schema_type_sets(schema)
     entity_support = detected_types & _ENTITY_SCHEMA_TYPES
     entity_status = "good" if entity_support else "warning"
     entity_status = "good" if eligible_types & _ENTITY_SCHEMA_TYPES else entity_status

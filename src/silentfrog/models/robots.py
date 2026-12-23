@@ -35,5 +35,5 @@ class RobotsModel(GenericModel):
                     return self._brushes.warn
                 return self._brushes.good
             if key.startswith("disallow"):
-                return self._brushes.bad if value.strip() not in ("", "/") else self._brushes.warn
+                return self._brushes.warn if value.strip() == "/" else None
         return None

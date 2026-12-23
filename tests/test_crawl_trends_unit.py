@@ -77,7 +77,7 @@ def test_build_trend_orders_points_oldest_to_newest_with_health_values() -> None
     trend = build_trend(_three_runs())
 
     assert [point.run_id for point in trend.points] == ["run-1", "run-2", "run-3"]
-    assert [point.health_score for point in trend.points] == [2, 9, 6]  # 2, 2+2+5, 2+2+2
+    assert [point.health_score for point in trend.points] == [99, 90, 97]  # 5 pages: 5, 5+5+40, 5+5+5 points lost
     assert trend.points[1].critical == 1
     assert trend.points[2].critical == 0
 

@@ -21,6 +21,7 @@ from .crawl_types import CrawlPayload
 from .exporters import export_page_analysis, export_page_for_llm, write_llm_export
 from .pixel_frog import PixelFrog
 from .settings_dialog import CrawlSettingsDialog
+from .site_crawl_types import with_default_scheme
 from .tab_buckets import RECAP_SOURCE_TABS, TabEntry, build_bucketed_tabs
 from .tabs import (
     AccessibilityTab,
@@ -193,7 +194,7 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         self.url_edit.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
         self.url_edit.setMaxVisibleItems(10)
         self.url_edit.setToolTip("Recent URLs")
-        self.url_edit.setMinimumHeight(30)
+        self.url_edit.setMinimumHeight(36)
         # Cap the combo's preferred width to ~40 chars so a single long
         # recent URL (or an oversized custom view) cannot blow the window
         # past the screen width. The widget still grows with the layout
@@ -461,10 +462,11 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         super().changeEvent(event)
 
     def _start_analysis(self) -> None:
-        url = self.url_edit.currentText().strip()
+        url = with_default_scheme(self.url_edit.currentText())
         if not self._is_valid_url(url):
             QtWidgets.QMessageBox.warning(self, "Missing URL", "Enter a URL to analyze.")
             return
+        self.url_edit.setEditText(url)
         self._remember_url(url)
         self._prepare_for_analysis()
 
@@ -552,7 +554,7 @@ class WebpageSeoWindow(QtWidgets.QWidget):
 
         meta_rows = data.get("meta", [])
         self.meta_tab.update(meta_rows)
-        self.headers_tab.update(data.get("headers", []), self._title_from_meta(meta_rows))
+        self.headers_tab.update(data.get("headers", []))
         self._set_progress(max(self._progress_value, 75))
         self._update_content_tabs(data, span=(75, 95))
         self._finalise_population()
@@ -560,7 +562,7 @@ class WebpageSeoWindow(QtWidgets.QWidget):
     def _clear_results(self) -> None:
         self._show_placeholder()
         self.meta_tab.clear()
-        self.headers_tab.update([], None)
+        self.headers_tab.update([])
         self.images_tab.update([])
         self.links_tab.update([])
         self.redirect_tab.update({})
@@ -688,14 +690,6 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         except ValueError as exc:
             log.warning("Unable to parse crawl payload: %s", exc)
             return None
-
-    @staticmethod
-    def _title_from_meta(meta_rows: list[list[str]]) -> str:
-        for row in meta_rows:
-            name = (row[0] or "").lower() if row else ""
-            if name == "title" and len(row) > 1:
-                return row[1]
-        return ""
 
     def _update_content_tabs(self, data: dict[str, Any], span: tuple[int, int]) -> None:
         self._record_geo_score_history(data)

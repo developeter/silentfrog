@@ -44,6 +44,9 @@ class KeywordModel(_BaseModel):
         column: int,
         order: Qt.SortOrder = Qt.SortOrder.AscendingOrder,
     ) -> None:
+        if column < 0:
+            return
+
         def _sort_key(entry: KeywordEntry):
             if column == 0:
                 return entry.term.lower()

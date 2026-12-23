@@ -1,6 +1,6 @@
 # Silentfrog — Handoff
 
-Last updated: 2026-10-09
+Last updated: 2026-12-23
 
 **Start here.** This is the entry point for a new session: what shipped, where
 we are, what's next. Read this first, then the linked sources for depth — the
@@ -126,6 +126,40 @@ source edits, `pip install --no-deps --upgrade .` with the app closed.
 **Before tagging:** paste the Google client id/secret; user's manual checks
 (About 2.0.0, Settings, real Site Crawl, Gemini AI review, Google round-trip);
 then tag per `docs/RELEASING.md`.
+
+## Addendum 2026-12-23 — accuracy and clarity pass (12 commits)
+
+An autonomous overnight session, committed locally on `feature/v2.0` on top of
+`e76bc17`, one commit per theme; **nothing is pushed**. The user-facing list is
+the first section of `CHANGELOG.md`; what matters when working on the code:
+
+- **`extruct` and `html5lib` are gone.** `markup_items.py` reads microdata and
+  RDFa into the same nested shape as JSON-LD. Do not bring extruct back: 0.16
+  cannot import with the locked lxml and 0.18 flattens RDFa.
+- **`schema_rules.py` is the only place for Google's requirements.** Required
+  means error, recommended means note. Re-read Google's guides before editing it.
+- **Shared, Qt-free helpers** keep GUI, Excel and exports in agreement:
+  `issue_model.py`, `issue_titles.py`, `site_issues.py` (cross-page issues),
+  `link_status.py` (broken vs refused), `meta_table.py`, `serp_width.py`,
+  `serp_audit_view.py`, `heading_outline.py`, `wording.py` (word counts in any
+  script), `web_hosts.py`, `page_decoding.py`, `image_diagnostics.size_in_bytes`,
+  `hreflang_codes.py`, `pagination.py` (pages of one list may share a title).
+- **`issue_id` drives titles, history and trends.** New ids make the first diff
+  against an older scan show many "new" and "fixed" issues; that is expected.
+- **Bots:** `AiAuditAgent.training_only` decides Info vs Critical when blocked.
+  The matrix still has 19 agents, pinned by a parity test with `bot_render.py`.
+- **Crawl-delay:** `affordable_probes` limits the link checks of a page, and
+  separately its hreflang checks, to 30 s of paced probes per host;
+  `remember_page_fetch` saves the extra HEAD on the page itself.
+- **Anti-bot pages:** `bot_challenge.py` raises `BotChallengeError` before any
+  parsing, so a site crawl lists such pages as failed. Add a marker only when it
+  appears in the interstitial and not in the vendor's tag on ordinary pages.
+- **Weight limits** in `perf_metrics.py` come from the Web Almanac 2025 percentiles;
+  update them together with the "typical" values shown as evidence.
+- **`_RESTATED_BY`** in `audit_issues.py` maps a broad finding to the specific ones
+  that make it redundant. A new broad check should be added there.
+- Site Crawl pace is unchanged: 5 pages per second per host is the politeness
+  floor, well below what the CPU can parse.
 
 ## How the roadmaps fit (avoid confusion)
 

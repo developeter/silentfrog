@@ -3,11 +3,14 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from silentfrog.audit_issues import (  # type: ignore[reportMissingImports]
     AuditIssue,
     IssueCategory,
     IssueEvidence,
     IssueSeverity,
+    _without_restatements,
     dedupe_issues,
     issues_for_payload,
     issues_for_site_report,
@@ -46,7 +49,7 @@ def _payload(url: str = "https://example.com/page") -> CrawlPayload:
                 [
                     "https://example.com/missing",
                     "Missing",
-                    "Interno",
+                    "Internal",
                     "follow",
                     "404",
                     "Client error",
@@ -169,13 +172,13 @@ def test_issues_for_payload_extracts_prioritized_evidence() -> None:
     issues = issues_for_payload(url, _payload(url))
     by_id = {issue.issue_id: issue for issue in issues}
 
-    assert by_id["indexability.canonicalized_elsewhere"].severity == IssueSeverity.CRITICAL
+    assert by_id["indexability.canonicalized_elsewhere"].severity == IssueSeverity.WARNING
     assert by_id["meta.title_missing"].category == IssueCategory.META
     assert by_id["content.h1_missing"].recommendation
-    assert by_id["images.diagnostic"].evidence[0] == IssueEvidence("Image", "https://example.com/hero.jpg")
-    assert by_id["links.bad_status"].evidence[-1] == IssueEvidence("Status", "404")
+    assert by_id["images.diagnostic"].evidence[0].value.startswith("https://example.com/hero.jpg (")
+    assert by_id["links.bad_status"].evidence == (IssueEvidence("HTTP 404", "https://example.com/missing"),)
     assert by_id["structured_data.error"].reason
-    assert by_id["structured_data.eligibility_incomplete"].evidence[-1] == IssueEvidence("Missing fields", "offers")
+    assert "structured_data.eligibility_incomplete" not in by_id  # the error above already says it
     assert by_id["performance.image_weight"].recommendation == "Compress the hero image."
     assert by_id["ai_geo.answerability_intro"].confidence == "medium"
 
@@ -235,7 +238,7 @@ def test_text_glitch_issue_reports_counts_and_first_sample_at_threshold() -> Non
 
     assert "content.text_glitches" in by_id
     issue = by_id["content.text_glitches"]
-    assert issue.severity == IssueSeverity.WARNING
+    assert issue.severity == IssueSeverity.INFO
     assert issue.category == IssueCategory.CONTENT
     assert "2 duplicate word" in issue.reason
     assert "1 doubled punctuation" in issue.reason
@@ -319,3 +322,89 @@ def test_issues_for_site_report_includes_failed_rows_and_payload_issues() -> Non
     assert "crawl.fetch_error" in ids
     assert "meta.title_missing" in ids
     assert any(issue.url == "https://example.com/fail" for issue in issues)
+
+
+def _link(target: str, status: str) -> list[str]:
+    return [target, "anchor", "Internal", "follow", status, "", "Body", "", "com"]
+
+
+def test_every_broken_link_on_a_page_is_listed_in_one_issue() -> None:
+    url = "https://example.com/page"
+    links = [
+        _link("https://example.com/a", "404"),
+        _link("https://example.com/a", "404"),  # the same link twice on the page
+        _link("https://other.com/b", "0"),
+        _link("https://example.com/moved", "301"),
+        _link("https://other.com/moved", "301"),
+        _link("https://example.com/ok", "200"),
+    ]
+    by_id = {issue.issue_id: issue for issue in issues_for_payload(url, replace(_payload(url), links=links))}
+
+    assert by_id["links.bad_status"].evidence == (
+        IssueEvidence("HTTP 404", "https://example.com/a"),
+        IssueEvidence("No response", "https://other.com/b"),
+    )
+    assert by_id["links.internal_redirect"].evidence == (IssueEvidence("HTTP 301", "https://example.com/moved"),)
+    assert by_id["links.internal_redirect"].severity == IssueSeverity.INFO
+
+
+def test_long_evidence_says_how_much_it_leaves_out() -> None:
+    url = "https://example.com/page"
+    links = [_link(f"https://example.com/{n}", "404") for n in range(40)]
+    by_id = {issue.issue_id: issue for issue in issues_for_payload(url, replace(_payload(url), links=links))}
+    assert by_id["links.bad_status"].evidence[-1] == IssueEvidence("Not shown", "15 more")
+
+
+@pytest.mark.parametrize(("status", "words"), [("404", "HTTP error"), ("429", "turned the audit away")])
+def test_a_single_error_page_is_not_graded_as_if_it_were_the_real_page(status: str, words: str) -> None:
+    url = "https://example.com/page"
+    page = _payload(url)
+    issues = issues_for_payload(url, replace(page, redirect=replace(page.redirect, final_status=status)))
+    assert [issue.issue_id for issue in issues] == ["crawl.http_error"]
+    assert words in issues[0].reason
+    assert issues[0].evidence == (IssueEvidence("HTTP status", status),)
+
+
+def test_menu_toggles_are_info_and_disguised_links_a_warning() -> None:
+    url = "https://example.com/page"
+    toggles = {"counts": {"anchor_hash": 2, "anchor_javascript": 1}, "samples": {}, "total": 3}
+    found = issues_for_payload(url, replace(_payload(url), pseudo_links=toggles))
+    assert next(issue.severity for issue in found if issue.issue_id == "links.uncrawlable") == IssueSeverity.INFO
+
+
+def test_an_error_page_reports_the_error_and_where_it_is_linked_not_its_content() -> None:
+    url = "https://example.com/gone"
+    result = replace(SiteCrawlResult.from_payload(url, _payload(url)), status="404", discovered_from="https://e.com/")
+    issues = issues_for_site_report(SiteCrawlReport.from_results([result], discovered_count=1))
+    assert [issue.issue_id for issue in issues] == ["crawl.http_error"]
+    assert IssueEvidence("Linked from", "https://e.com/") in issues[0].evidence
+
+
+@pytest.mark.parametrize(
+    ("broad", "specific", "dropped"),
+    [
+        ("ai_geo.citation_stability", "indexability.redirected", True),
+        ("content.quality_weak", "ai_geo.topic_depth", True),
+        ("content.quality_weak", "content.h1_missing", True),
+        ("ai_geo.answer_chunking", "content.h1_missing", True),
+        ("ai_geo.topic_alignment", "meta.title_missing", True),
+        ("ai_geo.topic_alignment", "content.h1_multiple", False),
+    ],
+)
+def test_a_broad_finding_is_not_repeated_next_to_its_cause(broad: str, specific: str, dropped: bool) -> None:
+    template = issues_for_payload("https://example.com/page", _payload())[0]
+    issues = [replace(template, issue_id=broad), replace(template, issue_id=specific)]
+    kept = [issue.issue_id for issue in _without_restatements(issues)]
+    assert kept == ([specific] if dropped else [broad, specific])
+
+
+def test_a_redirected_page_says_what_to_do_about_the_redirect() -> None:
+    url = "https://example.com/old"
+    payload = _payload(url)
+    chain = [url, "https://example.com/new"]
+    moved = replace(
+        payload, redirect=replace(payload.redirect, chain=chain, hops=1, final_status="200"), meta_robots="index"
+    )
+    issue = next(item for item in issues_for_payload(url, moved) if item.issue_id.startswith("indexability."))
+    assert issue.issue_id == "indexability.redirected"
+    assert "final URL" in issue.recommendation

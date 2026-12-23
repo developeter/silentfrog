@@ -66,7 +66,7 @@ def _sample_payload() -> CrawlPayload:
             [
                 "https://example.com",
                 "Example",
-                "Interno",
+                "Internal",
                 "follow",
                 "200",
                 "OK",

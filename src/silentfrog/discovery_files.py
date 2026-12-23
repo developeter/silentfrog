@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -175,6 +176,12 @@ def _sitemap_urls_from_robots(robots_map: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _is_html_page(body: str) -> bool:
+    """None of the discovery files is HTML: a site that answers 200 with its
+    home or "not found" page for any path does not have the file."""
+    return body[:200].lstrip("\ufeff \t\r\n").lower().startswith(("<!doctype html", "<html"))
+
+
 async def _probe(
     session: aiohttp.ClientSession,
     url: str,
@@ -192,8 +199,9 @@ async def _probe(
             text = await response.text("utf-8", errors="ignore")
     except Exception:
         return DiscoveryEntry(url=url, status=0, present=False, body_excerpt="", parsed={}, source="fetch")
-    present = 200 <= status < 300 and bool(text.strip())
-    excerpt = text.strip()[:_BODY_EXCERPT_LIMIT]
+    body = text.strip()
+    present = 200 <= status < 300 and bool(body) and not _is_html_page(body)
+    excerpt = body[:_BODY_EXCERPT_LIMIT]
     parsed = _parse_body(text, parser) if present else {}
     return DiscoveryEntry(url=url, status=status, present=present, body_excerpt=excerpt, parsed=parsed, source="fetch")
 
@@ -226,9 +234,12 @@ class _LlmsTxtParseState:
     current_links: int = 0
 
 
+_LINK_BULLET_RE = re.compile(r"\[[^\]]+\]\([^)\s]+\)|https?://|: /")
+
+
 def _looks_like_link_bullet(bullet: str) -> bool:
-    """``- Label: URL`` shaped bullet: a full URL, or a ``: /path``-style link."""
-    return "http" in bullet or ": /" in bullet
+    """The ``- [Label](URL)`` link of the convention, or a bare ``- Label: URL``."""
+    return bool(_LINK_BULLET_RE.search(bullet))
 
 
 def _start_llms_txt_section(state: _LlmsTxtParseState, heading: str) -> None:
@@ -256,7 +267,7 @@ def _consume_llms_txt_line(state: _LlmsTxtParseState, stripped: str) -> None:
     if stripped.startswith(">") and not state.in_section:
         state.summary_present = True
         return
-    if stripped.startswith("- ") and state.in_section:
+    if stripped.startswith(("- ", "* ")) and state.in_section:
         _consume_llms_txt_bullet(state, stripped)
 
 
@@ -270,7 +281,7 @@ def _parse_llms_txt(text: str) -> Mapping[str, Any]:
     content (not an HTML 404 page returned with 200) and to gauge whether
     it follows the llmstxt.org shape: an H1 title, a blockquote summary
     before the first H2, and H2 sections whose bullet lines are link
-    entries (``- Label: URL``).
+    entries (``- [Label](URL): description``).
     """
     state = _LlmsTxtParseState()
     for raw in text.splitlines():
@@ -516,7 +527,7 @@ def _llms_txt_conformance_detail(parsed: Mapping[str, Any], problems: list[str])
         base = f"Title, summary, and {section_count} linked section(s) all conform."
     malformed = int(parsed.get("malformed_bullets", 0) or 0)
     if malformed:
-        base += f" {malformed} bullet line(s) are not shaped as `- Label: URL` link entries."
+        base += f" {malformed} bullet line(s) are not shaped as `- [Label](URL): description` links."
     return base
 
 
@@ -525,7 +536,7 @@ def _llms_txt_conformance_recommendation(problems: list[str]) -> str:
         return "Keep following the llmstxt.org conventions as the site grows."
     return (
         "Follow the llmstxt.org conventions: an H1 title, a blockquote summary, and H2 sections "
-        "whose bullet lines are `- Label: URL` entries."
+        "whose bullet lines are `- [Label](URL): description` links."
     )
 
 

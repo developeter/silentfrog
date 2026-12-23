@@ -172,7 +172,7 @@ def _fill_bucket(
         widget = by_label.get(label)
         if widget is None:
             continue  # entry not supplied by this caller — skip defensively
-        inner_index = inner.addTab(widget, label)
+        inner_index = inner.addTab(widget, label.replace("&", "&&"))  # a lone & is a shortcut
         locations[label] = _Location(outer_index, inner, inner_index)
 
 

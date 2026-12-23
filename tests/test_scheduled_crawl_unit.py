@@ -100,7 +100,7 @@ def test_build_digest_first_run_summarizes_own_issues() -> None:
     assert "Discovered 5, crawled 5, failed 1, skipped 0." in digest.markdown
     assert "Top hints" in digest.markdown
     # Critical outranks warning, so its headline (built from `reason`) leads.
-    assert "crawl.http_error reason" in digest.markdown
+    assert "[CRITICAL] Page returns an HTTP error" in digest.markdown
     assert digest.json_data["counts"]["critical"] == 1
     assert digest.json_data["counts"]["warning"] == 1
     assert digest.json_data["health"] == {"current": run.health_score()}
@@ -123,7 +123,7 @@ def test_build_digest_with_diff_reports_trend_and_new_worsened_hints() -> None:
 
     assert "1 new, 1 fixed, 0 worsened, 0 recurring" in digest.subject
     assert diff.trend in digest.markdown
-    assert "crawl.http_error reason" in digest.markdown  # from the new issue, not the fixed one
+    assert "[CRITICAL] Page returns an HTTP error" in digest.markdown  # from the new issue, not the fixed one
     assert "meta.title_missing reason" not in digest.markdown
     assert digest.json_data["new_count"] == 1
     assert digest.json_data["fixed_count"] == 1

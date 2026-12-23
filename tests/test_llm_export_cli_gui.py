@@ -85,8 +85,8 @@ async def test_cli_export_writes_md_and_json(tmp_path) -> None:
 def test_site_crawl_ai_export_button_present_and_disabled(qtbot) -> None:
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
-    assert win.btn_export_ai.text() == "Export for AI analysis"
-    assert win.btn_export_ai.isEnabled() is False  # nothing crawled yet
+    assert win.act_export_ai.text() == "Export for AI analysis"
+    assert win.act_export_ai.isEnabled() is False  # nothing crawled yet
 
 
 def test_site_crawl_ai_export_writes_files(qtbot, monkeypatch, tmp_path) -> None:

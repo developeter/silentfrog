@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import re
+from collections.abc import Sequence
 
 from qtpy import QtCore
 from qtpy.QtCore import Qt
@@ -16,9 +16,14 @@ from ..image_diagnostics import (
     FETCH_PRIORITY_COL,
     FORMAT_HINT_COL,
     IMAGE_HEADERS,
+    LOAD_FAILURE_PREFIX,
     LOADING_COL,
+    MISSING_ALT_NOTE,
+    NEXT_GEN_FORMAT,
     SIZE_COL,
+    TYPE_COL,
     normalize_image_row,
+    size_in_bytes,
 )
 from ..theme import StatusBrushPalette, status_brushes
 from .base import GenericModel
@@ -40,7 +45,7 @@ class ImagesModel(GenericModel):
         self._brushes: StatusBrushPalette = status_brushes()
         self._refresh_state()
         self._background_handlers = {
-            ALT_COL: self._required_background,
+            ALT_COL: self._alt_background,
             SIZE_COL: self._size_background,
             DECLARED_WIDTH_COL: self._declared_dimension_background,
             DECLARED_HEIGHT_COL: self._declared_dimension_background,
@@ -64,39 +69,16 @@ class ImagesModel(GenericModel):
             if self._filled(row[ACTUAL_WIDTH_COL]) and self._filled(row[ACTUAL_HEIGHT_COL])
         }
 
-    def _after_sort(self) -> None:
+    def _reorder(self, order: Sequence[int]) -> None:
+        super()._reorder(order)
         self._refresh_state()
 
     @staticmethod
     def _filled(value: object) -> bool:
         return bool(str(value).strip())
 
-    @staticmethod
-    def _bytes(human: object) -> int:
-        text = str(human).strip()
-        match = re.search(r"([\d.,]+)\s*([KMGT]?I?B)", text, re.I) if text else None
-        if not match:
-            return -1
-        number = float(match.group(1).replace(",", "."))
-        unit = match.group(2).upper()
-        multiplier = {
-            "B": 1,
-            "KB": 1024,
-            "MB": 1024**2,
-            "GB": 1024**3,
-            "KIB": 1024,
-            "MIB": 1024**2,
-            "GIB": 1024**3,
-            "TB": 1024**4,
-            "TIB": 1024**4,
-        }.get(unit, 1)
-        return int(number * multiplier)
-
-    def _color_required(self, value: object):
-        return self._brushes.good if ImagesModel._filled(value) else self._brushes.warn
-
     def _color_size(self, value: object):
-        size = ImagesModel._bytes(value)
+        size = size_in_bytes(value)
         if size < 0:
             return None
         if size > 500 * 1024:
@@ -116,8 +98,10 @@ class ImagesModel(GenericModel):
             return "low"
         return "custom"
 
-    def _required_background(self, row: int, column: int):
-        return self._color_required(self._rows[row][column])
+    def _alt_background(self, row: int, column: int):
+        if MISSING_ALT_NOTE in self._rows[row][DIAGNOSTIC_COL]:
+            return self._brushes.warn
+        return self._brushes.good if self._filled(self._rows[row][column]) else None  # alt="" is decorative
 
     def _size_background(self, row: int, column: int):
         return self._color_size(self._rows[row][column])
@@ -139,9 +123,11 @@ class ImagesModel(GenericModel):
         value = str(self._rows[row][column]).strip()
         if not value:
             return None
-        return self._brushes.good if value == "Next-gen format" else self._brushes.warn
+        return self._brushes.good if value == NEXT_GEN_FORMAT else self._brushes.warn
 
     def _diagnostic_background(self, row: int, column: int):
+        if self._rows[row][TYPE_COL].startswith(LOAD_FAILURE_PREFIX):
+            return self._brushes.bad
         value = str(self._rows[row][column]).strip()
         return self._brushes.good if value == "OK" else self._brushes.warn
 

@@ -134,7 +134,7 @@ def test_audit_profile_from_value() -> None:
     [
         (AuditProfile.LIGHTWEIGHT, {"link": 0, "redirect": 0, "probe": 0, "social": 0, "resource": 0, "discovery": 1}),
         (AuditProfile.STANDARD, {"link": 25, "redirect": 1, "probe": 1, "social": 0, "resource": 0, "discovery": 1}),
-        (AuditProfile.DEEP, {"link": 30, "redirect": 1, "probe": 3, "social": 2, "resource": 1, "discovery": 1}),
+        (AuditProfile.DEEP, {"link": 30, "redirect": 1, "probe": 3, "social": 1, "resource": 1, "discovery": 1}),
     ],
 )
 @pytest.mark.asyncio

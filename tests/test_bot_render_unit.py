@@ -107,7 +107,7 @@ def test_check_warns_and_names_the_divergent_bots() -> None:
     check = build_bot_render_check(payload)
     assert check is not None
     assert check.status == "warning"
-    assert "gptbot" in check.details
+    assert "GPTBot" in check.details
 
 
 def test_check_names_the_divergent_bots_even_when_they_are_the_majority() -> None:
@@ -127,9 +127,19 @@ def test_check_names_the_divergent_bots_even_when_they_are_the_majority() -> Non
     check = build_bot_render_check(payload)
     assert check is not None
     assert check.status == "warning"
-    for divergent in ("gptbot", "claudebot", "bytespider"):
+    for divergent in ("GPTBot", "ClaudeBot", "Bytespider"):
         assert divergent in check.details
-    assert "googlebot" not in check.details
+    assert "Googlebot" not in check.details
+
+
+def test_one_blocked_bot_does_not_make_the_others_look_different() -> None:
+    # Every page needs JavaScript here: the bots that got in all saw the same view.
+    js_page = {"status": "critical", "reason": ""}
+    blocked = {"status": "warning", "reason": "Bot received HTTP 403 (blocked or challenged), not the page."}
+    payload = {"measured": True, "bots": {"googlebot": js_page, "claudebot": js_page, "oai-searchbot": blocked}}
+    check = build_bot_render_check(payload)
+    assert check is not None and check.status == "warning"
+    assert check.details == "Blocked or failed to render for 1 of 3 bots: OAI-SearchBot."
 
 
 def test_check_good_when_bots_uniformly_gain_content_from_js() -> None:
@@ -211,7 +221,15 @@ async def test_bot_answered_403_is_not_good_even_with_identical_html() -> None:
     assert payload["bots"]["gptbot"]["reason"].startswith("Bot received HTTP 403")
     assert payload["bots"]["googlebot"]["status"] == "good"
     check = build_bot_render_check(payload)
-    assert check is not None and check.status == "warning" and "gptbot" in check.details
+    assert check is not None and check.status == "warning" and "GPTBot" in check.details
+
+
+@pytest.mark.asyncio
+async def test_an_anti_bot_page_with_status_200_counts_as_a_block() -> None:
+    screen = '<iframe src="https://geo.captcha-delivery.com/captcha/?x=1"></iframe>'
+    pool = _FakePool(html_for=lambda ua: screen if "GPTBot" in ua else _BASELINE)
+    payload = await render_for_bots("https://e.com/p", _BASELINE, pool=pool, tokens=["gptbot", "googlebot"])
+    assert payload["bots"]["gptbot"]["reason"].startswith("Bot received an anti-bot page")
 
 
 @pytest.mark.asyncio
@@ -221,7 +239,7 @@ async def test_site_wide_waf_block_is_flagged_although_every_bot_agrees() -> Non
     payload = await render_for_bots("https://e.com/p", _BASELINE, pool=pool, tokens=["gptbot", "googlebot"])
     check = build_bot_render_check(payload)
     assert check is not None and check.status == "warning"
-    assert "gptbot" in check.details and "googlebot" in check.details
+    assert "GPTBot" in check.details and "Googlebot" in check.details
 
 
 @pytest.mark.asyncio

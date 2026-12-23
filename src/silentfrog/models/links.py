@@ -3,6 +3,7 @@ from __future__ import annotations
 from qtpy import QtCore
 from qtpy.QtCore import Qt
 
+from ..link_status import is_refused_link_status
 from ..theme import StatusBrushPalette, status_brushes
 from .base import GenericModel
 
@@ -32,10 +33,12 @@ class LinksModel(GenericModel):
     _STATUS_COLUMN = 4
     _NOTE_COLUMN = 5
     _UNPROBED_LABEL = "Not probed"
-    _UNPROBED_NOTE = "Not checked (profile limit)"
+    _UNPROBED_NOTE = "Not checked"
     _UNPROBED_TIP = (
         "This link's HTTP status was not checked. The Standard audit profile probes only the first "
-        "links on each page to stay fast; run a single-page (Deep) audit to check every link."
+        "links on each page to stay fast; run a single-page (Deep) audit to check every link. Links "
+        "that robots.txt closes to crawlers are never requested in gentle mode, and fewer are checked when it "
+        "asks crawlers to wait between requests (Crawl-delay)."
     )
 
     def _status_brush(self, value: object):
@@ -48,7 +51,7 @@ class LinksModel(GenericModel):
             return self._brushes.bad
         if 200 <= code < 300:
             return self._brushes.good
-        if 300 <= code < 400:
+        if 300 <= code < 400 or is_refused_link_status(code):
             return self._brushes.warn
         return self._brushes.bad
 
@@ -57,6 +60,7 @@ class LinksModel(GenericModel):
         mapping = {
             "ok": self._brushes.good,
             "redirect": self._brushes.warn,
+            "refused automated check": self._brushes.warn,
             "client error": self._brushes.bad,
             "server error": self._brushes.bad,
             "fetch error": self._brushes.bad,

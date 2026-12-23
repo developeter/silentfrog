@@ -161,7 +161,7 @@ def test_settings_dialog_hands_its_live_options_to_the_robots_tester(qtbot, monk
 def test_analyse_images_is_blocked_under_default_options(site) -> None:
     base, hits = site
     rows = asyncio.run(analyse_images(base, [["/logo.png"]], timeout=5))
-    assert rows[0][0] == "Errore"
+    assert rows[0][4] == "Failed: no response"
     assert hits == []
 
 
@@ -172,6 +172,12 @@ def test_analyse_images_measures_a_loopback_png_with_the_audit_options(site) -> 
     assert url.endswith("/logo.png")
     assert (width, height, content_type) == ("7", "5", "image/png")
     assert hits[0][1] == "sid=abc"  # the origin still gets the user's cookie
+
+
+def test_analyse_images_names_the_image_that_does_not_load(site) -> None:
+    base, _hits = site
+    rows = asyncio.run(analyse_images(base, [["/gone.png"]], timeout=5, options=_options(allow_private_network=True)))
+    assert rows == [[f"{base}/gone.png", "", "", "", "Failed: HTTP 404", ""]]
 
 
 def test_run_image_analysis_threads_the_options_through(site) -> None:

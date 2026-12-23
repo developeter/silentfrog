@@ -29,6 +29,7 @@ from aiohttp import ClientTimeout
 
 from ..ai_citations import _check_common_crawl  # deliberate reuse of the V20-locked CC probe
 from ..crawl_types import AiVisibilityCheck
+from ..web_hosts import site_label
 
 _DEFAULT_TIMEOUT_SECONDS = 12
 _BRAVE_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
@@ -96,14 +97,7 @@ def _enabled() -> bool:
 
 def derive_brand(url: str, og_site_name: str = "") -> str:
     """The brand to search for: og:site_name, else the domain stem."""
-    site_name = (og_site_name or "").strip()
-    if site_name:
-        return site_name
-    host = urlparse(url or "").netloc.split(":")[0]
-    if not host:
-        return ""
-    parts = [part for part in host.split(".") if part and part != "www"]
-    return parts[0].capitalize() if parts else ""
+    return (og_site_name or "").strip() or site_label(url)
 
 
 # --- history store (score_history.py pattern: never raises) ------------------

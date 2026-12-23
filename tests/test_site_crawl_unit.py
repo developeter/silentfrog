@@ -177,6 +177,27 @@ async def test_build_seeds_sitemap_mode_discovers_sitemap_from_robots(aiohttp_se
 
 
 @pytest.mark.asyncio
+async def test_nested_sitemaps_are_read_in_order_once_each(monkeypatch) -> None:
+    tree = {
+        "https://e.com/index.xml": ([], ["https://e.com/a.xml", "https://e.com/b.xml", "https://e.com/index.xml"]),
+        "https://e.com/a.xml": (["https://e.com/a1", "https://e.com/a2"], []),
+        "https://e.com/b.xml": (["https://e.com/b1"], ["https://e.com/a.xml"]),
+    }
+    read: list[str] = []
+
+    async def fetch(url: str, _config: object, _timeout: int):
+        read.append(url)
+        pages, children = tree[url]
+        return site_crawler._SitemapItems(urls=tuple(pages), sitemaps=tuple(children))
+
+    monkeypatch.setattr(site_crawler, "_fetch_sitemap", fetch)
+    config = SiteCrawlConfig.from_text(base_url="https://e.com/", sitemap_url="https://e.com/index.xml")
+    pages = await site_crawler._read_sitemaps([config.sitemap_url], config, timeout=5)
+    assert pages == ["https://e.com/a1", "https://e.com/a2", "https://e.com/b1"]
+    assert sorted(read) == sorted(tree)
+
+
+@pytest.mark.asyncio
 async def test_build_seeds_sitemap_mode_prefers_robots_sitemap_over_common_paths(aiohttp_server):
     # Regression: _discover_sitemap_urls used to always probe the 3 hardcoded
     # common paths and union whatever they returned with the robots-declared

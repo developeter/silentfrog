@@ -27,8 +27,8 @@ class HreflangModel(GenericModel):
             if column == 2:
                 try:
                     code = int(re.search(r"\d{3}", str(row[2])).group(0))
-                except Exception:
-                    code = 0
+                except AttributeError:
+                    return None  # "-": the profile did not request the alternate
                 if 200 <= code < 300:
                     return self._brushes.good
                 if 300 <= code < 400:
@@ -36,6 +36,4 @@ class HreflangModel(GenericModel):
                 return self._brushes.bad
             if column == 3:
                 return self._brushes.good if str(row[3]).strip().lower().startswith("y") else self._brushes.bad
-            if column == 4:
-                return self._brushes.good if str(row[4]).strip().lower().startswith("y") else self._brushes.warn
         return None

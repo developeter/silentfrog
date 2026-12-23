@@ -871,6 +871,9 @@ class ContentQuality:
     # unmeasured (< 25 words, or French — see that module for why). Add-only:
     # a default lets pre-G15 blobs load with {} instead of failing.
     text_glitches: dict[str, Any] = field(default_factory=dict)
+    # Hash of the visible text, "" when the page is too short to compare. Equal
+    # values mean duplicate pages. Add-only, like text_glitches.
+    text_fingerprint: str = ""
 
     @classmethod
     def empty(cls) -> ContentQuality:
@@ -929,6 +932,7 @@ class ContentQuality:
             text_glitches=(
                 dict(value.get("text_glitches") or {}) if isinstance(value.get("text_glitches"), Mapping) else {}
             ),
+            text_fingerprint=str(value.get("text_fingerprint", "")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -948,6 +952,7 @@ class ContentQuality:
             "heading_structure": self.heading_structure,
             "verdict": self.verdict,
             "text_glitches": dict(self.text_glitches),
+            "text_fingerprint": self.text_fingerprint,
         }
 
 

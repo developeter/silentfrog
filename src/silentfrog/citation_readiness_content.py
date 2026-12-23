@@ -22,6 +22,7 @@ import bs4
 from bs4 import BeautifulSoup
 
 from .crawl_types import AiVisibilityCheck
+from .wording import count_words
 
 Tag = bs4.element.Tag
 
@@ -150,10 +151,6 @@ def _paragraph_texts(soup: BeautifulSoup) -> list[str]:
     return out
 
 
-def _word_count(text: str) -> int:
-    return len(re.findall(r"\b[\w'’-]+\b", text, re.UNICODE))
-
-
 def _question_headings(soup: BeautifulSoup, language: str) -> tuple[str, ...]:
     pattern = _QUESTION_PATTERNS.get(language)
     if pattern is None:
@@ -175,7 +172,7 @@ def _definitions(soup: BeautifulSoup, language: str) -> tuple[str, ...]:
 
 def _stats_metrics(soup: BeautifulSoup) -> tuple[int, int, float]:
     text = soup.get_text(separator=" ", strip=True)
-    words = _word_count(text)
+    words = count_words(text)
     matches = _STATS_TOKEN.findall(text)
     if not words:
         return len(matches), 0, 0.0
@@ -235,7 +232,7 @@ def _language_unsupported_checks(payload: CitationContentPayload) -> list[AiVisi
         _check("citation_question_headings", "info", detail),
         _check(
             "citation_stats_density",
-            _stats_status(payload),
+            "good" if payload.stats_density >= _MIN_STATS_PER_HUNDRED_WORDS else "info",
             f"Stats: {payload.stats_count}; density per 100 words: {payload.stats_density:.2f}.",
         ),
         _check("citation_definition_patterns", "info", detail),

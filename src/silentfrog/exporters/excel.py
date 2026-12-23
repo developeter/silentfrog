@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
 from collections.abc import Callable, Sequence
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +9,8 @@ import xlsxwriter
 
 from ..content_quality import build_content_quality_rows
 from ..crawl_types import AiVisibilityPayload, CrawlPayload, PerformanceMetrics
+from ..heading_outline import skipped_level_rows
+from ..hreflang_validator import HREFLANG_HEADERS
 from ..image_diagnostics import (
     ALT_COL,
     CACHE_COL,
@@ -20,20 +20,22 @@ from ..image_diagnostics import (
     FETCH_PRIORITY_COL,
     FORMAT_HINT_COL,
     IMAGE_HEADERS,
+    MISSING_ALT_NOTE,
     SIZE_COL,
     normalize_image_rows,
+    size_in_bytes,
 )
 from ..indexability import build_indexability_rows
+from ..link_status import is_refused_link_status
+from ..meta_table import META_HEADERS, meta_row_statuses, shown_rows, with_expected_rows
+from ..perf_metrics import script_loading_label
+from ..serp_audit_view import serp_audit_rows
 from ..tech_extraction_view import SHEET_HEADERS, sheet_rows
 from .action_workbook import write_page_action_sheets
 
 Formatter = Callable[[int, int, str], xlsxwriter.format.Format | None]
 SummaryRow = tuple[str, str, xlsxwriter.format.Format | None]
 
-_PIXELS_PER_CHAR = 7.2
-_TITLE_MIN, _TITLE_MAX = 200, 600
-_DESCRIPTION_MIN, _DESCRIPTION_MAX = 400, 920
-_WARN_MARGIN = 40
 _AI_VISIBILITY_VERDICT_STYLES = {"strong": "good", "needs work": "warn", "weak": "bad"}
 _PERFORMANCE_VERDICT_STYLES = {
     "good": "good",
@@ -47,18 +49,6 @@ class _Formats:
         self.good = workbook.add_format({"bg_color": "#D1E7DD"})
         self.warn = workbook.add_format({"bg_color": "#FFF3CD"})
         self.bad = workbook.add_format({"bg_color": "#F8D7DA"})
-
-
-def _pixel_brush(formats: _Formats, pixels: float, min_px: int, max_px: int):
-    if pixels <= 0:
-        return formats.bad
-    if pixels < min_px - _WARN_MARGIN or pixels > max_px + _WARN_MARGIN:
-        return formats.bad
-    if pixels < min_px or pixels > max_px:
-        return formats.warn
-    if pixels < min_px + _WARN_MARGIN or pixels > max_px - _WARN_MARGIN:
-        return formats.warn
-    return formats.good
 
 
 def _write_sheet(
@@ -131,7 +121,7 @@ def _social_rows(payload: CrawlPayload) -> list[list[str]]:
                 card.image or "-",
                 card.card or "-",
                 card.image_type or "-",
-                _parse_size(card.image_bytes),
+                size_in_bytes(card.image_bytes),
                 f"{card.image_width}x{card.image_height}" if card.image_width and card.image_height else "-",
                 "; ".join(card.issues) if card.issues else "",
             ]
@@ -144,30 +134,6 @@ def _parse_int(text: object) -> int | None:
         return int(str(text))
     except (TypeError, ValueError):
         return None
-
-
-def _parse_size(text: str) -> int:
-    text = str(text).strip().lower()
-    if not text:
-        return -1
-    parts = text.split()
-    if len(parts) != 2:
-        return -1
-    try:
-        number = float(parts[0].replace(",", "."))
-    except ValueError:
-        return -1
-    unit = parts[1]
-    multipliers = {
-        "b": 1,
-        "kb": 1_024,
-        "mb": 1_048_576,
-        "gb": 1_073_741_824,
-        "kib": 1_024,
-        "mib": 1_048_576,
-        "gib": 1_073_741_824,
-    }
-    return int(number * multipliers.get(unit, 1))
 
 
 def _schema_type_label(value: Any) -> str:
@@ -420,7 +386,7 @@ def _performance_offender_rows(performance: PerformanceMetrics) -> list[list[str
         [
             offender.resource_type.upper() or "-",
             offender.url or "-",
-            "Blocking" if offender.blocking else "Async",
+            script_loading_label(offender.to_dict()),
             f"{offender.bytes / 1024:.1f} KB",
         ]
         for offender in performance.top_offenders
@@ -459,55 +425,15 @@ def _write_performance_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, p
 
 
 def _write_meta_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payload: CrawlPayload) -> None:
-    raw_meta = [list(row) for row in payload.meta]
-    names = [(row[0] or "").lower() for row in raw_meta]
-    counts = Counter(name for name in names if name)
-    duplicate_rows = {idx for idx, name in enumerate(names) if name and counts[name] > 1}
-    empty_rows = {idx for idx, row in enumerate(raw_meta) if not str(row[1]).strip()}
-    meta_rows = _stringify_rows(raw_meta)
-
-    viewport_state: dict[int, str] = {idx: "good" for idx, name in enumerate(names) if name == "viewport"}
-    if "viewport" not in names:
-        viewport_state[len(meta_rows)] = "warn"
-        meta_rows.append(["viewport", "", "0"])
-        names.append("viewport")
-
-    charset_state: dict[int, str] = {}
-    charset_indices = [idx for idx, name in enumerate(names) if name == "charset"]
-    if charset_indices:
-        for idx in charset_indices:
-            charset_state[idx] = "good" if idx <= 5 else "warn"
-    else:
-        charset_state[len(meta_rows)] = "warn"
-        meta_rows.append(["charset", "", "0"])
-        names.append("charset")
+    expected = with_expected_rows(payload.meta)
+    row_statuses = meta_row_statuses(expected)
+    rows = shown_rows(expected, row_statuses)
+    statuses = [(status.name, status.content, status.length) for status in row_statuses]
 
     def _meta_formatter(row_idx: int, col_idx: int, value: str):
-        name = names[row_idx] if row_idx < len(names) else ""
-        if row_idx in duplicate_rows and col_idx == 0:
-            return formats.bad
-        if row_idx in empty_rows and col_idx == 1:
-            return formats.bad
-        if name == "title" and col_idx == 2:
-            length = _parse_int(meta_rows[row_idx][2]) or 0
-            return _pixel_brush(formats, length * _PIXELS_PER_CHAR, _TITLE_MIN, _TITLE_MAX)
-        if name == "description" and col_idx == 2:
-            length = _parse_int(meta_rows[row_idx][2]) or 0
-            return _pixel_brush(formats, length * _PIXELS_PER_CHAR, _DESCRIPTION_MIN, _DESCRIPTION_MAX)
-        if name == "robots" and col_idx == 1:
-            content = meta_rows[row_idx][1].lower()
-            if "noindex" in content:
-                return formats.bad
-            if "nofollow" in content:
-                return formats.warn
-            return formats.good
-        if name == "viewport" and col_idx == 0:
-            return formats.warn if viewport_state.get(row_idx) == "warn" else formats.good
-        if name == "charset" and col_idx == 0:
-            return formats.warn if charset_state.get(row_idx) == "warn" else formats.good
-        return None
+        return _style_value(formats, statuses[row_idx][col_idx]) if row_idx < len(statuses) else None
 
-    _write_sheet(workbook, "Meta", ["Name/Property", "Content", "Length"], meta_rows, _meta_formatter)
+    _write_sheet(workbook, "Meta", META_HEADERS, _stringify_rows(rows), _meta_formatter)
 
 
 def _write_headers_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payload: CrawlPayload) -> None:
@@ -515,43 +441,14 @@ def _write_headers_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, paylo
     h1_count = sum(1 for row in payload.headers if row and str(row[0]).strip().lower() == "h1")
     empty_header_rows = {idx for idx, row in enumerate(payload.headers) if len(row) > 1 and not str(row[1]).strip()}
 
-    jump_rows = set()
-    prev_level = None
-    for idx, row in enumerate(payload.headers):
-        tag = str(row[0]).strip().lower() if row else ""
-        if not (tag.startswith("h") and len(tag) > 1 and tag[1:].isdigit()):
-            continue
-        level = int(tag[1:])
-        if prev_level is not None and abs(level - prev_level) > 1:
-            jump_rows.add(idx)
-        prev_level = level
-
-    title_reference = (
-        next(
-            (row[1] for row in payload.meta if row and (row[0] or "").lower() == "title"),
-            "",
-        )
-        .strip()
-        .lower()
-    )
-    title_warn_rows = set()
-    if title_reference:
-        for idx, row in enumerate(payload.headers):
-            tag = str(row[0]).strip().lower() if row else ""
-            if tag != "h1":
-                continue
-            text = str(row[1]).strip().lower() if len(row) > 1 else ""
-            if text and SequenceMatcher(None, text, title_reference).ratio() >= 0.9:
-                title_warn_rows.add(idx)
+    skipped_rows = skipped_level_rows(payload.headers)
 
     def _headers_formatter(row_idx: int, col_idx: int, value: str):
         if row_idx >= len(payload.headers) or col_idx not in (0, 1):
             return None
         if row_idx in empty_header_rows:
             return formats.bad
-        if row_idx in jump_rows and col_idx == 0:
-            return formats.warn
-        if row_idx in title_warn_rows and col_idx == 1:
+        if row_idx in skipped_rows and col_idx == 0:
             return formats.warn
         tag = str(payload.headers[row_idx][0]).strip().lower()
         if tag == "h1":
@@ -568,9 +465,9 @@ def _write_images_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payloa
         if row_idx >= len(images_rows):
             return None
         if col_idx == ALT_COL:
-            return formats.good if str(images_rows[row_idx][col_idx]).strip() else formats.warn
+            return formats.warn if MISSING_ALT_NOTE in images_rows[row_idx][DIAGNOSTIC_COL] else None
         if col_idx == SIZE_COL:
-            size = _parse_size(images_rows[row_idx][col_idx])
+            size = size_in_bytes(images_rows[row_idx][col_idx])
             if size < 0:
                 return None
             if size > 500 * 1024:
@@ -620,14 +517,14 @@ def _write_links_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payload
                 return formats.bad
             if 200 <= code < 300:
                 return formats.good
-            if 300 <= code < 400:
+            if 300 <= code < 400 or is_refused_link_status(code):
                 return formats.warn
             return formats.bad
         if col_idx == 5:
             note = (payload.links[row_idx][5] or "").strip().lower()
             if note == "ok":
                 return formats.good
-            if note == "redirect":
+            if note in {"redirect", "refused automated check"}:
                 return formats.warn
             if note in {"client error", "server error", "fetch error"}:
                 return formats.bad
@@ -866,7 +763,7 @@ def _write_hreflang_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payl
         if col_idx == 2:
             code = _parse_int(payload.hreflang[row_idx][2])
             if code is None:
-                return formats.bad
+                return None
             if 200 <= code < 300:
                 return formats.good
             if 300 <= code < 400:
@@ -874,11 +771,9 @@ def _write_hreflang_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payl
             return formats.bad
         if col_idx == 3:
             return formats.good if str(payload.hreflang[row_idx][3]).strip().lower().startswith("y") else formats.bad
-        if col_idx == 4:
-            return formats.good if str(payload.hreflang[row_idx][4]).strip().lower().startswith("y") else formats.warn
         return None
 
-    _write_sheet(workbook, "Hreflang", ["Lang", "Target URL", "Status", "Lang-OK?", "Return?"], rows, _formatter)
+    _write_sheet(workbook, "Hreflang", HREFLANG_HEADERS, rows, _formatter)
 
 
 def _write_ai_crawl_sheet(workbook: xlsxwriter.Workbook, formats: _Formats, payload: CrawlPayload) -> None:
@@ -953,6 +848,7 @@ def _write_structured_eligibility_sheet(workbook, formats: _Formats, payload: Cr
             "; ".join(item.warnings) or "-",
         ]
         for item in payload.schema.eligibility
+        if item.detected
     ] or [["-", "No", "Not detected", "-", "-"]]
 
     def _formatter(row_idx: int, col_idx: int, _value: str):
@@ -1082,20 +978,16 @@ def _write_serp_sheets(workbook: xlsxwriter.Workbook, formats: _Formats, payload
     ]
     _write_sheet(workbook, "SERP Preview", ["Field", "Value"], serp_rows)
 
-    audit_rows = [[key.replace("_", " ").title(), value] for key, value in payload.serp_audit.to_dict().items()]
+    audit_rows = serp_audit_rows(payload.serp_audit.to_dict())
 
     def _audit_formatter(row_idx: int, col_idx: int, value: str):
         if col_idx != 1 or row_idx >= len(audit_rows):
             return None
-        key = audit_rows[row_idx][0].lower()
-        val = str(audit_rows[row_idx][1]).strip().lower()
-        if key in {"> 60 chars", "< 30 chars", "> 561 px", "< 200 px", "equals h1"}:
-            return formats.warn if val in {"yes", "true", "1"} else formats.good
-        if key == "missing":
-            return formats.bad if val in {"yes", "true", "1"} else formats.good
-        return None
+        return _style_value(formats, audit_rows[row_idx].status)
 
-    _write_sheet(workbook, "SERP Audit", ["Metric", "Value"], audit_rows, _audit_formatter)
+    _write_sheet(
+        workbook, "SERP Audit", ["Check", "Result"], [[r.label, r.value] for r in audit_rows], _audit_formatter
+    )
 
 
 def _write_keywords_sheet(workbook: xlsxwriter.Workbook, payload: CrawlPayload) -> None:
