@@ -9,6 +9,7 @@ from .audit_issues import IssueSeverity
 from .charts import SeriesChart, make_series_chart
 from .crawl_history import CrawlHistoryRun, CrawlHistoryStore, diff_runs
 from .crawl_trends import CrawlTrend, IssueTrend, build_trend
+from .window_fit import fit_window_to_screen
 
 _HISTORY_HEADERS = ["Site", "Created", "URLs", "Critical", "Warnings", "Info", "Health", "Run ID"]
 _TRENDS_PLACEHOLDER = "Trends appear after two crawls of the same site."
@@ -63,8 +64,8 @@ class CrawlHistoryDialog(QtWidgets.QDialog):
         self._store = store
         self._runs_ascending: list[CrawlHistoryRun] = []
         self.setWindowTitle("Past Site Crawls")
-        self.resize(980, 620)
         self._build_ui()
+        fit_window_to_screen(self, 980, 620)
         self._connect_signals()
         self.reload()
 

@@ -78,6 +78,7 @@ from .tabs import (
     TechExtractionTab,
 )
 from .theme import current_theme, left_align_tab_bar, status_brushes, window_icon
+from .window_fit import fit_window_to_screen
 from .workers import run_image_analysis, run_site_crawl
 
 logger = logging.getLogger(__name__)
@@ -436,7 +437,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self.stack.addWidget(self.setup_page)
         self.stack.addWidget(self.results_page)
         layout.addWidget(self.stack)
-        self.resize(1100, 700)
+        fit_window_to_screen(self, 1100, 700)
 
     def _build_setup_page(self) -> QtWidgets.QWidget:
         page = QtWidgets.QWidget()
@@ -692,8 +693,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         row.addStretch()
         return row
 
-    def _build_result_actions(self) -> QtWidgets.QHBoxLayout:
-        row = QtWidgets.QHBoxLayout()
+    def _build_result_actions(self) -> QtWidgets.QVBoxLayout:
         self.btn_stop = QtWidgets.QPushButton("Stop")
         self.btn_export = QtWidgets.QPushButton("Export Excel")
         self.btn_html_report = QtWidgets.QPushButton("Export HTML report")
@@ -745,19 +745,28 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         )
         self.btn_history = QtWidgets.QPushButton("View past scans")
         self.btn_new_crawl = QtWidgets.QPushButton("New crawl")
-        row.addWidget(self.btn_stop)
-        row.addWidget(self.btn_export)
-        row.addWidget(self.btn_html_report)
-        row.addWidget(self.btn_export_ai)
-        row.addWidget(self.btn_llms_txt)
-        row.addWidget(self.btn_diff)
-        row.addWidget(self.btn_redirect_map)
-        row.addWidget(self.btn_graph)
-        row.addWidget(self.btn_cluster_map)
-        row.addWidget(self.btn_history)
-        row.addWidget(self.btn_new_crawl)
-        row.addStretch()
-        return row
+        # Two rows, not one: eleven buttons side by side needed ~1100 px, wider
+        # than a 1366 px laptop at 125% scaling, and the Stop button showing
+        # mid-crawl made the window grow even wider.
+        rows = QtWidgets.QVBoxLayout()
+        groups = (
+            (self.btn_stop, self.btn_export, self.btn_html_report, self.btn_export_ai, self.btn_llms_txt),
+            (
+                self.btn_diff,
+                self.btn_redirect_map,
+                self.btn_graph,
+                self.btn_cluster_map,
+                self.btn_history,
+                self.btn_new_crawl,
+            ),
+        )
+        for group in groups:
+            row = QtWidgets.QHBoxLayout()
+            for button in group:
+                row.addWidget(button)
+            row.addStretch()
+            rows.addLayout(row)
+        return rows
 
     def _build_progress(self) -> QtWidgets.QProgressBar:
         self.progress = QtWidgets.QProgressBar()
@@ -1304,7 +1313,6 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         view.node_clicked.connect(self._open_node_detail)  # item 1: clicking a node opens its page detail
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("Link graph — crawl tree")
-        dialog.resize(900, 680)
         layout = QtWidgets.QVBoxLayout(dialog)
         layout.addWidget(_graph_caption(graph, total))
         banner = _graph_orphan_banner(graph, total)
@@ -1313,6 +1321,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         layout.addWidget(view, 1)
         layout.addWidget(_graph_legend())
         layout.addLayout(_graph_controls(view, dialog))
+        fit_window_to_screen(dialog, 900, 680)
         return dialog
 
     def _graph_inputs_from_store(self) -> list[tuple[str, str, int]]:
@@ -1348,12 +1357,12 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         view.node_clicked.connect(self._open_node_detail)  # clicking a dot opens its page, like the link graph
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("Topic map — content clusters")
-        dialog.resize(900, 680)
         layout = QtWidgets.QVBoxLayout(dialog)
         layout.addWidget(_cluster_caption(cluster_map))
         layout.addWidget(view, 1)
         layout.addWidget(_cluster_legend())
         layout.addLayout(_graph_controls(view, dialog))  # Fit all / Reset zoom / Close — view-agnostic
+        fit_window_to_screen(dialog, 900, 680)
         return dialog
 
     def _cluster_inputs_from_report(self) -> list[tuple[str, str, tuple[float, ...]]]:
@@ -1385,7 +1394,6 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         diff = diff_reports(self._previous_report, self._latest_report)
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("Crawl comparison — previous vs current")
-        dialog.resize(720, 560)
         layout = QtWidgets.QVBoxLayout(dialog)
         view = QtWidgets.QPlainTextEdit()
         view.setReadOnly(True)
@@ -1394,6 +1402,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         close = QtWidgets.QPushButton("Close")
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
+        fit_window_to_screen(dialog, 720, 560)
         self._detail_windows.append(dialog)
         dialog.show()
 
@@ -1441,7 +1450,6 @@ class SiteCrawlWindow(QtWidgets.QWidget):
     def _build_redirect_map_dialog(self, redirect_map: RedirectMap) -> QtWidgets.QDialog:
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("Redirect map — migration suggestions")
-        dialog.resize(760, 560)
         layout = QtWidgets.QVBoxLayout(dialog)
         layout.addWidget(_redirect_map_caption(redirect_map))
         view = QtWidgets.QPlainTextEdit()
@@ -1450,6 +1458,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         layout.addWidget(view, 1)
         layout.addWidget(_redirect_map_legend())
         layout.addLayout(self._redirect_map_controls(redirect_map, dialog))
+        fit_window_to_screen(dialog, 760, 560)
         return dialog
 
     def _redirect_map_controls(self, redirect_map: RedirectMap, dialog: QtWidgets.QDialog) -> QtWidgets.QHBoxLayout:
@@ -1657,7 +1666,7 @@ class SiteCrawlDetailDialog(QtWidgets.QDialog):
         self._populate_tabs(payload)
         self.imageSig.connect(self._handle_image_update)
         self.errorSig.connect(self._show_image_error)
-        self.resize(1000, 650)
+        fit_window_to_screen(self, 1000, 650)
 
     def _build_actions(self) -> QtWidgets.QHBoxLayout:
         row = QtWidgets.QHBoxLayout()

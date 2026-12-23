@@ -180,6 +180,14 @@ brand-mention tracking. Three audit surfaces: **single-page**, **Site Crawl**
   awaits must resolve pending work with an error on construction failure, not
   die. (Same lesson bit the V20 embedder — guard the model *constructor*, not
   just the import: the download happens on first use.)
+- **Never size a window with `resize(w, h)`; call
+  `window_fit.fit_window_to_screen(window, w, h)` after its layout is built.**
+  Qt sets a top-level window's minimum size from its content, so results that
+  arrive later grew windows past the screen on Windows, where they could no
+  longer be resized. This happened three times in three different windows
+  (Settings 2025-11, the SEO URL combo 2026-05, the Performance tab 2026-12).
+  `tests/test_window_fit.py` fails on any literal resize. Put any stack of
+  widgets that grows with results inside a `QScrollArea`.
 - **The repo lives in the NESTED `silentfrog/` subdir**, not the outer
   workspace. `git`, `pyproject.toml`, `tests/` are all under `silentfrog/`.
 - **Push identity:** the remote is pinned to the `developeter` GitHub account

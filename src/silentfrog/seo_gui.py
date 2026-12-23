@@ -44,6 +44,7 @@ from .tabs import (
     TechExtractionTab,
 )
 from .theme import left_align_tab_bar, window_icon
+from .window_fit import fit_window_to_screen
 from .workers import run_crawl, run_image_analysis, run_lighthouse
 
 
@@ -157,7 +158,7 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         self._crawl_options: CrawlOptions = load_opt_in_options(CrawlOptions.default())
 
         self._build_ui()
-        self._apply_initial_window_size()
+        fit_window_to_screen(self, 950, 620)
         app = QtWidgets.QApplication.instance()
         org = app.organizationName() or "Silentfrog" if app else "Silentfrog"
         name = app.applicationName() or "Silentfrog" if app else "Silentfrog"
@@ -246,16 +247,6 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         # left-aligned layout on every OS so the tab order reads the
         # same as on Windows / Linux.
         left_align_tab_bar(self.tabs)
-
-    def _apply_initial_window_size(self) -> None:
-        screen = self.screen() or QtWidgets.QApplication.primaryScreen()
-        if screen is None:
-            self.resize(950, 620)
-            return
-        available = screen.availableGeometry()
-        target_width = min(950, max(720, available.width() - 80))
-        target_height = min(620, max(520, available.height() - 100))
-        self.resize(target_width, target_height)
 
     def _populate_tabs(self) -> None:
         self.recap_tab = AuditRecapWidget("Page recap")
@@ -665,9 +656,11 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         self.bar.setVisible(False)
 
     def _show_error(self, msg: str) -> None:
-        QtWidgets.QMessageBox.warning(self, "Error", msg)
+        # Settle first: the modal runs a nested loop, and a still-hopping frog
+        # behind it would claim the failed crawl is still working.
         self._reset_ui()
         self._set_intro_state(False)
+        QtWidgets.QMessageBox.warning(self, "Error", msg)
 
     def _prepare_for_analysis(self) -> None:
         self._clear_results()

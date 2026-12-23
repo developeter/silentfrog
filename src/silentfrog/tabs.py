@@ -978,14 +978,37 @@ class PerformanceTab(TableTab):
         self._third_party_hosts: list[dict[str, Any]] = []
         self._current_metrics = PerformanceMetrics.empty()
         self._is_rendering = False
-        self._layout.insertWidget(0, self._summary)
-        self._layout.insertWidget(1, self._scripts)
-        self._layout.addWidget(self._opportunities)
-        self._layout.addWidget(self._offender_view)
-        self._layout.addWidget(self._heaviest_label)
-        self._layout.addWidget(self._heaviest_view)
-        self._layout.addWidget(self._third_party_label)
-        self._layout.addWidget(self._third_party_hosts_view)
+        self._layout.removeWidget(self._table)
+        self._layout.addWidget(
+            self._scrolling_column(
+                self._summary,
+                self._scripts,
+                self._table,
+                self._opportunities,
+                self._offender_view,
+                self._heaviest_label,
+                self._heaviest_view,
+                self._third_party_label,
+                self._third_party_hosts_view,
+            )
+        )
+
+    @staticmethod
+    def _scrolling_column(*widgets: QtWidgets.QWidget) -> QtWidgets.QScrollArea:
+        # Five tables plus an Opportunities list that grows with every
+        # finding: stacked bare, their heights added up to more than the
+        # screen and pushed the whole window off it. Inside a scroll area
+        # the tab's minimum height stays the same whatever the page returns.
+        column = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(column)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget in widgets:
+            layout.addWidget(widget)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        scroll.setWidget(column)
+        return scroll
 
     @staticmethod
     def _new_detail_table_view() -> QtWidgets.QTableView:

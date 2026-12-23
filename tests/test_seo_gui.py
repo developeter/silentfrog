@@ -765,6 +765,31 @@ def test_seo_window_url_combo_does_not_overflow_screen(qtbot) -> None:
     assert win.url_edit.sizeHint().width() < 800
 
 
+def test_seo_window_does_not_grow_after_a_heavy_analysis(qtbot) -> None:
+    """Regression: on Windows the window grew after every analysis until it ran
+    off-screen and could no longer be resized. The Performance tab's stacked
+    tables plus its Opportunities list added up to the window's minimum height,
+    and nothing stopped later content from raising that minimum."""
+    win = WebpageSeoWindow()
+    qtbot.addWidget(win)
+    win.show()
+    qtbot.waitExposed(win)
+    size, minimum = win.size(), win.minimumSize()
+    performance_min_height = win.performance_tab.minimumSizeHint().height()
+    raw = _sample_payload().to_mapping()
+    findings = [
+        {"message": f"Opportunity {i}: defer the render-blocking script", "severity": "warning"} for i in range(60)
+    ]
+    raw["performance"] = {**raw["performance"], "opportunity_details": findings}
+
+    win._populate_tables(raw)
+    QtWidgets.QApplication.processEvents()
+
+    assert win.size() == size
+    assert win.minimumSize() == minimum
+    assert win.performance_tab.minimumSizeHint().height() == performance_min_height
+
+
 def test_seo_window_tab_bar_is_left_aligned(qtbot) -> None:
     """Regression: macOS centres tab bars by default, while Windows
     and Linux left-align them. `left_align_tab_bar` anchors the bar

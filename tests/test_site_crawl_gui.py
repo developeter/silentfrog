@@ -114,6 +114,34 @@ def test_site_crawl_setup_form_grows_fields_to_row_width(qtbot) -> None:
     assert form.rowWrapPolicy() == QtWidgets.QFormLayout.RowWrapPolicy.DontWrapRows
 
 
+def test_site_crawl_result_buttons_do_not_share_one_row(qtbot) -> None:
+    """Regression: the eleven result buttons sat in a single row of ~1100 px on
+    Windows. That is wider than a 1366 px laptop at 125% scaling (1093 px), and
+    the Stop button appearing mid-crawl grew the window even wider. The check
+    compares against the buttons laid end to end rather than a pixel budget,
+    because the offscreen test font is about twice as wide as Windows'."""
+    win = SiteCrawlWindow()
+    qtbot.addWidget(win)
+
+    win._set_running(True)
+
+    buttons = (
+        win.btn_stop,
+        win.btn_export,
+        win.btn_html_report,
+        win.btn_export_ai,
+        win.btn_llms_txt,
+        win.btn_diff,
+        win.btn_redirect_map,
+        win.btn_graph,
+        win.btn_cluster_map,
+        win.btn_history,
+        win.btn_new_crawl,
+    )
+    end_to_end = sum(button.minimumSizeHint().width() for button in buttons)
+    assert win.results_page.minimumSizeHint().width() < end_to_end
+
+
 def test_site_crawl_window_opens_history_browser(monkeypatch, qtbot, tmp_path: Path) -> None:
     opened: dict[str, object] = {}
 

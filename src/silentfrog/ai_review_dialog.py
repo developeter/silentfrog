@@ -36,6 +36,7 @@ from qtpy import QtCore, QtWidgets
 from .ai_review import AiProviderConfig, AiReviewClient, AiReviewInput, AiReviewResult
 from .ai_review_providers import DEFAULT_MODELS, PROVIDER_CHOICES, auto_config, provider_remedy
 from .audit_issues import IssueSeverity
+from .window_fit import fit_window_to_screen
 
 _GEMINI_HELP_HTML = (
     "Get a free Gemini API key at "
@@ -284,7 +285,6 @@ class AiReviewResultDialog(QtWidgets.QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("AI review result")
-        self.resize(560, 420)
         self._client = client
         self._request = request
         self._question = question
@@ -297,6 +297,7 @@ class AiReviewResultDialog(QtWidgets.QDialog):
         self.result_edit.setReadOnly(True)
         layout.addWidget(self.result_edit)
         layout.addWidget(self._build_button_box())
+        fit_window_to_screen(self, 560, 420)
         self._start()
 
     def _build_button_box(self) -> QtWidgets.QDialogButtonBox:
