@@ -18,6 +18,7 @@ from silentfrog.transport import (
     insecure_tls,
     open_crawl_session,
     secure_ssl_context,
+    shared_connections,
 )
 
 
@@ -140,3 +141,30 @@ def test_no_seclevel_1_downgrade_anywhere_in_crawler_source() -> None:
     offenders = sorted(p.name for p in pkg_dir.rglob("*.py") if "SECLEVEL=1" in p.read_text(encoding="utf-8"))
     assert offenders == []
     assert "@SECLEVEL=2" in (pkg_dir / "transport.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_shared_connections_reuse_one_connector_per_posture() -> None:
+    async with shared_connections():
+        async with open_crawl_session() as first, open_crawl_session() as second:
+            shared = first.connector
+            assert second.connector is shared
+        assert not shared.closed  # closing a session must not close the crawl's pool
+        with allow_private_network():
+            async with open_crawl_session() as relaxed:
+                assert relaxed.connector is not shared  # never borrow across an SSRF posture
+        async with shared_connections(), open_crawl_session() as nested:
+            assert nested.connector is shared
+    assert shared.closed
+
+
+@pytest.mark.asyncio
+async def test_shared_connections_are_not_used_from_another_event_loop() -> None:
+    async def connector_id() -> int:
+        async with open_crawl_session() as session:
+            return id(session.connector)
+
+    async with shared_connections():
+        async with open_crawl_session() as session:
+            own = id(session.connector)
+            assert await asyncio.to_thread(asyncio.run, connector_id()) != own

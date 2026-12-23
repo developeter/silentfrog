@@ -27,6 +27,7 @@ from .site_crawl_types import (
     normalize_site_url,
 )
 from .transport import allow_private_network, insecure_tls
+from .web_hosts import is_same_site_host
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 _MAX_SITEMAP_DEPTH = 3
@@ -628,8 +629,13 @@ async def _fetch_sitemap(url: str, config: SiteCrawlConfig, timeout: int) -> _Si
 
 
 def _parse_sitemap(xml_text: str) -> _SitemapItems:
+    text = xml_text.lstrip("\ufeff").strip()
+    if not text.startswith("<"):
+        return _parse_text_sitemap(text)
     try:
-        root = ElementTree.fromstring(xml_text.encode("utf-8"))
+        # Parsed from str: the text is already decoded, so an encoding named in
+        # the XML declaration must not be applied a second time.
+        root = ElementTree.fromstring(text)
     except ElementTree.ParseError:
         return _SitemapItems(urls=(), sitemaps=())
     if _local_name(root.tag) == "sitemapindex":
@@ -637,6 +643,12 @@ def _parse_sitemap(xml_text: str) -> _SitemapItems:
     if _local_name(root.tag) == "urlset":
         return _SitemapItems(urls=tuple(_direct_loc_children(root, "url")), sitemaps=())
     return _SitemapItems(urls=(), sitemaps=())
+
+
+def _parse_text_sitemap(text: str) -> _SitemapItems:
+    """The sitemap protocol also allows a plain list, one absolute URL per line."""
+    urls = [normalize_site_url(line) for line in text.splitlines() if _valid_http_url(line)]
+    return _SitemapItems(urls=tuple(urls), sitemaps=())
 
 
 def _direct_loc_children(root: ElementTree.Element, parent_name: str) -> list[str]:
@@ -677,7 +689,7 @@ def _valid_http_url(url: str) -> bool:
 def _same_host_allowed(url: str, config: SiteCrawlConfig) -> bool:
     if not config.same_host_only:
         return True
-    return urlparse(url).netloc.lower() == config.base_host
+    return is_same_site_host(urlparse(url).netloc, config.base_host)
 
 
 def _included(url: str, patterns: tuple[str, ...]) -> bool:

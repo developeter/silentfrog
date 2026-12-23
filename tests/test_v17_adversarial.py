@@ -161,10 +161,10 @@ def test_collect_semrush_skips_without_key(monkeypatch) -> None:
 
 
 def test_registrable_domain_handles_multipart_tld() -> None:
-    from silentfrog.seo_crawler import _registrable_domain
+    from silentfrog.web_hosts import registrable_domain
 
-    assert _registrable_domain("https://www.sub.example.co.uk/path?x=1") == "example.co.uk"
-    assert _registrable_domain("https://example.com") == "example.com"
+    assert registrable_domain("https://www.sub.example.co.uk/path?x=1") == "example.co.uk"
+    assert registrable_domain("https://example.com") == "example.com"
 
 
 def test_connection_empty_key_returns_false_without_network() -> None:

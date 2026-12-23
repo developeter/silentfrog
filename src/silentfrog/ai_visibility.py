@@ -215,7 +215,7 @@ _AI_VISIBILITY_CHECK_TOOLTIPS = {
     ),
     "access_llms_txt_conformance": (
         "Checks whether an EXISTING llms.txt follows the llmstxt.org conventions: an H1 title, "
-        "a blockquote summary, and H2 sections whose bullet lines are `- Label: URL` link entries.\n\n"
+        "a blockquote summary, and H2 sections whose bullet lines are `- [Label](URL): description` links.\n\n"
         "This is a conformance check, not a presence check (see access_llms_txt): only emitted "
         "when llms.txt is present. A missing title, missing summary, or an empty section => "
         "warning. It never runs on absent files, and it does not fetch or validate the linked URLs."

@@ -15,6 +15,7 @@ from .crawl_http import _base_headers, _probe_following_redirects
 from .crawl_options import CrawlOptions
 from .crawler_utils import _attr, normalize_text, safe_attr
 from .image_diagnostics import INFERRED_SIZES_PREFIX, format_hint_for_mime, responsive_label
+from .page_decoding import header_value
 from .robots_simulator import RobotsRules
 from .transport import open_crawl_session
 
@@ -633,13 +634,38 @@ def extract_pseudo_links(soup: BeautifulSoup) -> dict[str, Any]:
 
 
 def _meta_robots_value(headers: dict[str, str], soup: BeautifulSoup) -> str:
-    header_value = headers.get("X-Robots-Tag", "")
-    if header_value:
-        return header_value
-    return next(
-        (meta[1] for meta in _extract_meta(soup) if meta and (meta[0] or "").lower() == "robots"),
-        "",
-    )
+    """Every indexing directive Google applies to the page: search engines combine
+    the ``X-Robots-Tag`` header(s) with ``robots`` / ``googlebot`` meta tags and
+    honour the most restrictive, so none of them may hide the others."""
+    directives = [
+        directive
+        for line in header_value(headers, "X-Robots-Tag").splitlines()
+        for directive in _unscoped_directives(line)
+    ]
+    for meta in _extract_meta(soup):
+        if (meta[0] or "").lower() in {"robots", "googlebot"}:
+            directives.extend(part.strip() for part in meta[1].split(","))
+    return ", ".join(dict.fromkeys(directive for directive in directives if directive))
+
+
+_ROBOTS_USER_AGENT_PREFIX = re.compile(r"^\s*([\w\-/.]+)\s*:\s*(.*)$")
+_VALUED_ROBOTS_DIRECTIVES = {"max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"}
+
+
+def _unscoped_directives(header_line: str) -> list[str]:
+    """Directives of one ``X-Robots-Tag`` line that apply to Google, dropping the
+    user-agent prefix: ``googlebot: noindex, otherbot: nofollow`` -> ``noindex``."""
+    kept: list[str] = []
+    applies = True
+    for token in header_line.split(","):
+        directive = token.strip()
+        scoped = _ROBOTS_USER_AGENT_PREFIX.match(directive)
+        if scoped and scoped.group(1).lower() not in _VALUED_ROBOTS_DIRECTIVES:
+            applies = scoped.group(1).lower() == "googlebot"
+            directive = scoped.group(2).strip()
+        if applies:
+            kept.append(directive)
+    return kept
 
 
 async def _check_canonical(

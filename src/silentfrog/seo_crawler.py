@@ -68,6 +68,7 @@ from .seo_basics import extract_seo_basics
 from .structure_signals import extract_structure_signals
 from .tech_stack import detect_tech
 from .transport import allow_private_network, insecure_tls, open_crawl_session
+from .web_hosts import registrable_domain
 
 # re-export host delay map for tests
 _HOST_DELAYS = crawl_http._HOST_DELAYS
@@ -628,15 +629,6 @@ def _semrush_max_calls() -> int:
     return load_config().max_calls
 
 
-def _registrable_domain(url: str) -> str:
-    """Registrable domain (eTLD+1) of the URL host, so a whole-site crawl
-    caches one Semrush overview per domain rather than per URL."""
-    import tldextract
-
-    extracted = tldextract.extract(url)
-    return str(extracted.top_domain_under_public_suffix or "").lower()
-
-
 async def _collect_semrush(url: str) -> dict[str, Any]:
     """v2.0 V17 — Semrush authority metrics, gated on the Settings checkbox (SemrushConfig.enabled) or
     SILENTFROG_SEMRUSH_ENABLE, plus an API key (keyring or env). Returns {}
@@ -654,7 +646,7 @@ async def _collect_semrush(url: str) -> dict[str, Any]:
         return SemrushMetrics.unavailable(
             "No Semrush API key stored. Add one in Crawl settings > Authority (Semrush)."
         ).to_dict()
-    domain = _registrable_domain(url)
+    domain = registrable_domain(url)
     if not domain:
         return SemrushMetrics.unavailable(
             "Semrush needs a public domain (localhost and IP addresses have none)."

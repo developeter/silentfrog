@@ -114,6 +114,17 @@ async def test_fetch_discovery_files_llms_blocking_variant_is_still_present(monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("page", ["<!DOCTYPE html><html><body>Not found</body></html>", "\ufeff\n<html lang='it'>"])
+async def test_an_html_page_answering_for_every_path_is_not_a_discovery_file(monkeypatch, page: str) -> None:
+    root = "https://example.com"
+    paths = ("/llms.txt", "/llms-full.txt", "/.well-known/ai.json", "/sitemap.xml")
+    _install_session(monkeypatch, {root + path: (200, page) for path in paths})
+    payload = await fetch_discovery_files(f"{root}/")
+    entries = (payload.llms_txt, payload.llms_full_txt, payload.well_known_ai_json, payload.sitemap)
+    assert [entry.present for entry in entries] == [False] * 4
+
+
+@pytest.mark.asyncio
 async def test_fetch_discovery_files_all_missing(monkeypatch) -> None:
     routes: dict[str, tuple[int, str]] = {}
     _install_session(monkeypatch, routes)
@@ -326,6 +337,12 @@ def test_llms_txt_conformance_good_when_shape_is_conformant() -> None:
     payload = DiscoveryPayload(llms_txt=_llms_txt_entry(text))
     checks = {check.key: check for check in build_discovery_checks(payload)}
     assert checks["access_llms_txt_conformance"].status == "good"
+
+
+def test_llms_txt_markdown_links_conform_even_when_relative() -> None:
+    text = "# Example\n\n> Summary.\n\n## Docs\n\n- [Guide](/guide): how it works\n* [API](https://example.com/api)\n"
+    parsed = _llms_txt_entry(text).parsed
+    assert (parsed["section_link_counts"], parsed["malformed_bullets"]) == ([2], 0)
 
 
 def test_llms_txt_conformance_warns_on_missing_summary() -> None:

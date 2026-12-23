@@ -27,12 +27,14 @@ only inside an explicit, off-by-default :func:`allow_private_network` scope
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import logging
 import ssl as ssl_lib
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import aiohttp  # type: ignore[import]  # aiohttp stubs missing
 import certifi
@@ -87,9 +89,10 @@ def insecure_tls(*, enabled: bool = True) -> Iterator[None]:
     operator has chosen to trust self-signed / intranet targets. Entering it
     emits a visible warning so the insecure posture is never silent.
     ``enabled=False`` is a no-op, letting callers forward an opt-in flag
-    without branching.
+    without branching. Pages audited inside a crawl that already opted in
+    neither re-enter the scope nor repeat the warning.
     """
-    if not enabled:
+    if not enabled or _insecure_tls.get():
         yield
         return
     logger.warning(
@@ -111,9 +114,10 @@ def allow_private_network(*, enabled: bool = True) -> Iterator[None]:
     operator has chosen to audit trusted intranet / loopback targets.
     Entering it emits a visible warning so the relaxed posture is never
     silent. ``enabled=False`` is a no-op, letting callers forward an opt-in
-    flag without branching.
+    flag without branching. Pages audited inside a crawl that already opted in
+    neither re-enter the scope nor repeat the warning.
     """
-    if not enabled:
+    if not enabled or _allow_private_network.get():
         yield
         return
     logger.warning(
@@ -128,12 +132,16 @@ def allow_private_network(*, enabled: bool = True) -> Iterator[None]:
         _allow_private_network.reset(token)
 
 
+@functools.lru_cache(maxsize=1)
 def secure_ssl_context() -> ssl_lib.SSLContext:
     """Verified TLS context for crawler fetches.
 
     certifi CA bundle, hostname checking, certificate required, and OpenSSL
     security level >= 2 (rejects weak ciphers, SHA-1 signatures, and RSA/DH
     keys below 2048 bits). This is the default for every crawl fetch.
+
+    Built once per process: loading the CA bundle costs ~12 ms and a crawl opens
+    several sessions per page, which used to dominate the crawl's CPU time.
     """
     ctx = ssl_lib.create_default_context(cafile=certifi.where())
     ctx.set_ciphers("DEFAULT:@SECLEVEL=2")
@@ -172,6 +180,62 @@ def _counting_trace() -> aiohttp.TraceConfig:
     return trace
 
 
+_AIOHTTP_CONNECTION_LIMIT = 100
+
+
+def _new_connector(limit: int = _AIOHTTP_CONNECTION_LIMIT) -> GuardedConnector:
+    ssl_ctx: ssl_lib.SSLContext | bool = False if _insecure_tls.get() else secure_ssl_context()
+    return GuardedConnector(ssl=ssl_ctx, allow_private=_allow_private_network.get(), limit=limit)
+
+
+@dataclass
+class _ConnectionPool:
+    """Connectors shared by every session of one crawl, one per TLS/SSRF posture
+    so a session can never borrow a connector opened under a laxer one.
+
+    They have no connection limit of their own (0): aiohttp counts the wait for a
+    free connection against the request timeout, which would report healthy links
+    as broken. Callers bound their concurrency before starting a request."""
+
+    loop: asyncio.AbstractEventLoop
+    by_posture: dict[tuple[bool, bool], GuardedConnector] = field(default_factory=dict)
+
+    def connector(self) -> GuardedConnector:
+        posture = (_insecure_tls.get(), _allow_private_network.get())
+        if posture not in self.by_posture:
+            self.by_posture[posture] = _new_connector(limit=0)
+        return self.by_posture[posture]
+
+
+_active_pool: ContextVar[_ConnectionPool | None] = ContextVar("silentfrog_connection_pool", default=None)
+
+
+def _pool_for_running_loop() -> _ConnectionPool | None:
+    """The active pool, unless the caller runs on another event loop:
+    ``asyncio.to_thread`` copies context variables into threads that may start
+    their own loop, and a connector is bound to the loop that created it."""
+    pool = _active_pool.get()
+    return pool if pool is not None and pool.loop is asyncio.get_running_loop() else None
+
+
+@asynccontextmanager
+async def shared_connections() -> AsyncIterator[None]:
+    """Reuse TCP/TLS connections across all sessions opened in this scope, instead
+    of a fresh handshake per page and per probe. Sessions keep their own headers
+    and cookie jar. Nested scopes join the outer one."""
+    if _pool_for_running_loop() is not None:
+        yield
+        return
+    pool = _ConnectionPool(asyncio.get_running_loop())
+    token = _active_pool.set(pool)
+    try:
+        yield
+    finally:
+        _active_pool.reset(token)
+        for connector in pool.by_posture.values():
+            await connector.close()
+
+
 def open_crawl_session(*, headers: dict[str, str] | None = None) -> aiohttp.ClientSession:
     """Open an instrumented aiohttp session for crawler-controlled fetches.
 
@@ -181,9 +245,13 @@ def open_crawl_session(*, headers: dict[str, str] | None = None) -> aiohttp.Clie
     address for SSRF, rejecting non-public hosts unless an active
     :func:`allow_private_network` scope opts in (also off by default).
     """
-    ssl_ctx: ssl_lib.SSLContext | bool = False if _insecure_tls.get() else secure_ssl_context()
-    connector = GuardedConnector(ssl=ssl_ctx, allow_private=_allow_private_network.get())
-    return aiohttp.ClientSession(headers=headers, connector=connector, trace_configs=[_counting_trace()])
+    pool = _pool_for_running_loop()
+    return aiohttp.ClientSession(
+        headers=headers,
+        connector=pool.connector() if pool else _new_connector(),
+        connector_owner=pool is None,
+        trace_configs=[_counting_trace()],
+    )
 
 
 __all__ = [
@@ -193,4 +261,5 @@ __all__ = [
     "insecure_tls",
     "open_crawl_session",
     "secure_ssl_context",
+    "shared_connections",
 ]

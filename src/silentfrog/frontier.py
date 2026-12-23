@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from .site_crawl_types import normalize_site_url
+from .web_hosts import is_same_site_host
 
 
 @dataclass(frozen=True)
@@ -42,10 +43,10 @@ def _host_in_scope(url: str, config: FrontierConfig) -> bool:
     if not config.same_host_only:
         return True
     host = urlparse(url).netloc.lower()
-    if host == config.base_host:
+    if is_same_site_host(host, config.base_host):
         return True
     if config.follow_subdomains:
-        return host.endswith("." + config.base_host)
+        return host.endswith("." + config.base_host.removeprefix("www."))
     return False
 
 
