@@ -10,7 +10,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 from xml.etree import ElementTree
 
-from .crawl_http import _request_headers, robots_fetch_scope
+from .crawl_http import _request_headers, probe_cache_scope, robots_fetch_scope
 from .crawl_mode import CrawlMode
 from .crawl_run_repository import CrawlRunRef
 from .crawl_store import CrawlStore, StoredAudit
@@ -19,14 +19,15 @@ from .frontier import CrawlFrontier, FrontierConfig
 from .http_client import fetch_page
 from .render_pool import render_pool_scope_async
 from .robots_matcher import RobotsCache
-from .seo_crawler import analyse
+from .seo_crawler import NotHtmlError, analyse
 from .site_crawl_types import (
+    SITEMAP_SOURCE,
     SiteCrawlConfig,
     SiteCrawlReport,
     SiteCrawlResult,
     normalize_site_url,
 )
-from .transport import allow_private_network, insecure_tls
+from .transport import allow_private_network, insecure_tls, shared_connections
 from .web_hosts import is_same_site_host
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -125,8 +126,10 @@ async def crawl_site(
     with (
         insecure_tls(enabled=opts.allow_insecure_tls),
         allow_private_network(enabled=opts.allow_private_network),
+        probe_cache_scope(),
     ):
-        return await _orchestrate_crawl(config, timeout, on_event, cancel_event, store, resume_run_id)
+        async with shared_connections():
+            return await _orchestrate_crawl(config, timeout, on_event, cancel_event, store, resume_run_id)
 
 
 def _build_robots_cache(config: SiteCrawlConfig, timeout: int) -> RobotsCache:
@@ -189,7 +192,12 @@ async def _orchestrate_crawl(
     # starts now. Emit here — not after crawl_site returns — so the GUI shows the
     # finalize phase *while* that work runs, in every crawl mode.
     _emit(on_event, "finalizing")
-    return _build_report(config, store, run_id, drive, work_source.count(), _is_cancelled(ctx), seed_warning)
+    warning = _limit_warning(spider.max_urls) if work_source.limit_reached else seed_warning
+    return _build_report(config, store, run_id, drive, work_source.count(), _is_cancelled(ctx), warning)
+
+
+def _limit_warning(max_urls: int) -> str:
+    return f"The crawl stopped at the limit of {max_urls} URLs; the site has more. Raise the limit to audit all of it."
 
 
 def _start_or_resume(store: CrawlStore | None, config: SiteCrawlConfig, resume_run_id: str | None) -> str:
@@ -211,18 +219,18 @@ def _build_report(
     drive: _Drive,
     discovered: int,
     cancelled: bool,
-    seed_warning: str = "",
+    warning: str = "",
 ) -> SiteCrawlReport:
     """Store-less crawls return their bounded in-memory results; store-backed
     crawls return only a CrawlRunRef + counts (H2) so the report stays flat —
     the summary counts come from the store, never an in-memory result list. A
     cancelled run is finished as ``cancelled`` (not ``completed``) but stays
     fully queryable through its CrawlRunRef (partial-run persistence, PR-9).
-    ``seed_warning`` (e.g. sitemap-only mode finding nothing) is joined after
+    ``warning`` (sitemap-only mode finding nothing, URL limit) is joined after
     the WAF warning, when both apply."""
     if store is None:
         return SiteCrawlReport.from_results(
-            drive.results, discovered_count=discovered, base_url=config.base_url, extra_warning=seed_warning
+            drive.results, discovered_count=discovered, base_url=config.base_url, extra_warning=warning
         )
     store.finish_run(run_id, status="cancelled" if cancelled else "completed")
     summary = store.summary(run_id)
@@ -234,7 +242,7 @@ def _build_report(
         failed_count=summary.failed,
         waf_count=drive.waf_count,
         base_url=config.base_url,
-        extra_warning=seed_warning,
+        extra_warning=warning,
     )
 
 
@@ -279,11 +287,8 @@ def _sitemap_only_empty_warning(config: SiteCrawlConfig) -> str:
 
 
 async def _seed_from_sitemap(config: SiteCrawlConfig, timeout: int) -> list[str]:
-    if config.sitemap_url:
-        urls = await _sitemap_urls(config.sitemap_url, config, timeout)
-    else:
-        urls = await _auto_sitemap_urls(config, timeout)
-    return _filter_urls(urls, config)
+    sitemaps = [config.sitemap_url] if config.sitemap_url else await _discover_sitemap_urls(config, timeout)
+    return _filter_urls(await _read_sitemaps(sitemaps, config, timeout), config)
 
 
 class _WorkSource(Protocol):
@@ -302,6 +307,9 @@ class _WorkSource(Protocol):
 
     def count(self) -> int: ...
 
+    @property
+    def limit_reached(self) -> bool: ...
+
 
 class _SqliteWorkSource:
     """SQLite-backed frontier of record + dedup source of truth (production,
@@ -315,13 +323,17 @@ class _SqliteWorkSource:
         self._run_id = run_id
         self._frontier = frontier
         self._max_urls = max_urls
+        self.limit_reached = False
         # Seed the cap counter from the durable frontier: 0 for a fresh run,
         # the already-admitted total when resuming (PR-9) so the cap holds across
         # sessions instead of admitting another ``max_urls`` on resume.
         self._count = store.frontier_count(run_id)
 
     def admit(self, url: str, source_url: str, depth: int) -> bool:
-        if not self._frontier.in_scope(url, depth) or self._count >= self._max_urls:
+        if not self._frontier.in_scope(url, depth):
+            return False
+        if self._count >= self._max_urls:
+            self.limit_reached = self.limit_reached or not self._store.in_frontier(self._run_id, url)
             return False
         if not self._store.admit(self._run_id, url, source_url, depth):
             return False  # already present in the frontier (UNIQUE) — not newly admitted
@@ -365,6 +377,10 @@ class _MemoryWorkSource:
     def count(self) -> int:
         return self._frontier.seen_count
 
+    @property
+    def limit_reached(self) -> bool:
+        return self._frontier.limit_reached
+
 
 def _make_work_source(store: CrawlStore | None, run_id: str, frontier: CrawlFrontier, max_urls: int) -> _WorkSource:
     if store is None:
@@ -386,6 +402,7 @@ class _Drive:
     emitted: int = 0
     waf_count: int = 0
     in_flight: int = 0
+    failure: Exception | None = None
     wakeup: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -396,10 +413,12 @@ async def _drive_frontier(ctx: _CrawlContext, work_source: _WorkSource) -> _Driv
         keep_results=ctx.store is None,
     )
     workers = [asyncio.create_task(_frontier_worker(ctx, drive)) for _ in range(ctx.concurrency)]
-    await _produce(ctx, drive)
-    for worker in workers:
-        worker.cancel()
-    await asyncio.gather(*workers, return_exceptions=True)
+    try:
+        await _produce(ctx, drive)
+    finally:
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
     return drive
 
 
@@ -425,6 +444,8 @@ async def _produce(ctx: _CrawlContext, drive: _Drive) -> None:
     normal termination, just with claiming switched off."""
     while True:
         drive.wakeup.clear()
+        if drive.failure is not None:
+            raise drive.failure
         if not _is_cancelled(ctx):
             claimed = drive.work_source.claim(_CLAIM_BATCH)
             if claimed:
@@ -448,6 +469,11 @@ async def _frontier_worker(ctx: _CrawlContext, drive: _Drive) -> None:
         url, depth, source_url = await drive.queue.get()
         try:
             await _process_url(ctx, drive, url, depth, source_url)
+        except Exception as exc:  # noqa: BLE001 - re-raised by the producer
+            # Page errors are results; reaching here means the crawl itself broke
+            # (disk full, database locked). A worker that just died would drop the
+            # URL silently, and with none left the producer would wait forever.
+            drive.failure = drive.failure or exc
         finally:
             # Discoveries are already admitted (inside _process_url) before this
             # decrement, so in_flight hitting 0 means no more work can appear.
@@ -467,8 +493,9 @@ async def _process_url(ctx: _CrawlContext, drive: _Drive, url: str, depth: int, 
     if _is_cancelled(ctx):
         return
     result = await _crawl_one(url, ctx.config, ctx.timeout, ctx.on_event)
+    result = replace(result, discovered_from=source_url or _seed_source(url, ctx.config))
     if ctx.store is not None:
-        ctx.store.save_audit(ctx.run_id, _to_stored_audit(result, depth, source_url))
+        ctx.store.save_audit(ctx.run_id, _to_stored_audit(result, depth))
     # Follow links from the FULL payload before any stripping.
     if ctx.follows_links and result.payload is not None:
         await _enqueue_links(ctx, drive, url, result.payload, depth + 1)
@@ -518,11 +545,16 @@ def _result_geo_score(result: SiteCrawlResult) -> int:
     return result.payload.ai_visibility.summary.score
 
 
-def _to_stored_audit(result: SiteCrawlResult, depth: int, discovered_from: str = "") -> StoredAudit:
+def _seed_source(url: str, config: SiteCrawlConfig) -> str:
+    from_sitemap = config.spider.mode in {CrawlMode.SITEMAP, CrawlMode.HYBRID} and url != config.base_url
+    return SITEMAP_SOURCE if from_sitemap else ""
+
+
+def _to_stored_audit(result: SiteCrawlResult, depth: int) -> StoredAudit:
     return StoredAudit(
         url=result.url,
         depth=depth,
-        discovered_from=discovered_from,
+        discovered_from=result.discovered_from,
         http_status=result.status,
         geo_score=_result_geo_score(result),
         indexability=result.indexability,
@@ -541,31 +573,31 @@ async def _crawl_one(
     _emit(on_event, "running", url=url)
     try:
         payload = await analyse(url, timeout=timeout, options=config.crawl_options)
+    except NotHtmlError as exc:
+        return SiteCrawlResult.skipped(url, f"Not an HTML page ({exc.content_type})")
     except Exception as exc:  # noqa: BLE001
         return SiteCrawlResult.failed(url, str(exc))
     return SiteCrawlResult.from_payload(url, payload)
 
 
-async def _sitemap_urls(url: str, config: SiteCrawlConfig, timeout: int) -> list[str]:
+async def _read_sitemaps(sitemaps: list[str], config: SiteCrawlConfig, timeout: int) -> list[str]:
+    """Page URLs of ``sitemaps`` and of the sitemaps they index, level by level."""
+    parallel = asyncio.Semaphore(config.crawl_options.max_concurrent_per_host)
+
+    async def read(url: str) -> _SitemapItems:
+        async with parallel:
+            return await _fetch_sitemap(url, config, timeout)
+
     seen: set[str] = set()
     pages: list[str] = []
-    pending: list[tuple[str, int]] = [(url, 0)]
-    while pending:
-        current, depth = pending.pop(0)
-        if current in seen or depth > _MAX_SITEMAP_DEPTH:
-            continue
-        seen.add(current)
-        items = await _fetch_sitemap(current, config, timeout)
-        pages.extend(items.urls)
-        pending.extend((child, depth + 1) for child in items.sitemaps)
+    level = sitemaps
+    for _depth in range(_MAX_SITEMAP_DEPTH + 1):
+        level = [url for url in dict.fromkeys(level) if url not in seen]
+        seen.update(level)
+        found = await asyncio.gather(*(read(url) for url in level))
+        pages.extend(page for items in found for page in items.urls)
+        level = [child for items in found for child in items.sitemaps]
     return pages
-
-
-async def _auto_sitemap_urls(config: SiteCrawlConfig, timeout: int) -> list[str]:
-    page_urls: list[str] = []
-    for sitemap_url in await _discover_sitemap_urls(config, timeout):
-        page_urls.extend(await _sitemap_urls(sitemap_url, config, timeout))
-    return page_urls
 
 
 async def _discover_sitemap_urls(config: SiteCrawlConfig, timeout: int) -> list[str]:

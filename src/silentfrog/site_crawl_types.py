@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -64,12 +65,28 @@ SITE_CRAWL_TABLE_TOOLTIPS = [
     "Most important issue signals for quick scanning.",
 ]
 _WAF_STATUSES = {"403", "429"}
+_WAF_ERROR_MARKS = (*_WAF_STATUSES, "anti-bot page")
 _LINK_STATUS_COL = 4
+# ``discovered_from`` of a URL the crawl took from a sitemap rather than a link.
+SITEMAP_SOURCE = "sitemap"
 
 
 def _split_lines(text: str) -> list[str]:
     parts = text.replace(",", "\n").splitlines()
     return [part.strip() for part in parts if part.strip()]
+
+
+_BARE_HOST = re.compile(r"^(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?([/?#]|$)", re.IGNORECASE)
+
+
+def with_default_scheme(url: str) -> str:
+    """Complete an address typed without a scheme (``example.com/page``). Text that
+    does not look like a host is returned unchanged for validation to refuse."""
+    text = url.strip()
+    if not _BARE_HOST.match(text):
+        return text
+    scheme = "http" if text.lower().startswith("localhost") else "https"
+    return f"{scheme}://{text}"
 
 
 def normalize_site_url(url: str) -> str:
@@ -134,8 +151,8 @@ class SiteCrawlConfig:
         crawl_options: CrawlOptions | None = None,
         spider: SpiderConfig | None = None,
     ) -> SiteCrawlConfig:
-        url_list = tuple(normalize_site_url(url) for url in _split_lines(url_list_text))
-        sitemap_clean = normalize_site_url(sitemap_url) if sitemap_url.strip() else ""
+        url_list = tuple(normalize_site_url(with_default_scheme(url)) for url in _split_lines(url_list_text))
+        sitemap_clean = normalize_site_url(with_default_scheme(sitemap_url)) if sitemap_url.strip() else ""
         # v2.0 V3: store-backed crawls run at bounded memory — verified to
         # 100k URLs (tools/perf_harness.py); 1M is a post-gate follow-up.
         clamped_limit = max(1, min(1_000_000, int(limit)))
@@ -150,7 +167,7 @@ class SiteCrawlConfig:
             max_urls=clamped_limit,
         )
         return cls(
-            base_url=normalize_site_url(base_url),
+            base_url=normalize_site_url(with_default_scheme(base_url)),
             sitemap_url=sitemap_clean,
             include_patterns=tuple(_split_lines(include_text)),
             exclude_patterns=tuple(_split_lines(exclude_text)),
@@ -193,6 +210,8 @@ class SiteCrawlResult:
     geo_score: int = 0
     error: str = ""
     payload: CrawlPayload | None = None
+    # The page that first linked here, SITEMAP_SOURCE, or "" for a start URL.
+    discovered_from: str = ""
 
     @classmethod
     def from_payload(cls, url: str, payload: CrawlPayload) -> SiteCrawlResult:
@@ -306,7 +325,7 @@ class SiteCrawlResult:
     @property
     def has_waf_signal(self) -> bool:
         statuses = {self.status, self.redirect_status}
-        return bool(statuses & _WAF_STATUSES) or any(code in self.error for code in _WAF_STATUSES)
+        return bool(statuses & _WAF_STATUSES) or any(mark in self.error for mark in _WAF_ERROR_MARKS)
 
 
 @dataclass(frozen=True)
@@ -507,7 +526,7 @@ def _waf_warning_text(signals: int) -> str:
     if signals < 3:
         return ""
     return (
-        "Several URLs returned 403/429-like responses. Slow the crawl, add approved "
+        "Several URLs returned 403/429 or anti-bot pages. Slow the crawl, add approved "
         "headers/cookies, or ask the site owner to allowlist the crawler."
     )
 
@@ -520,6 +539,7 @@ def _combine_warnings(waf_warning: str, extra_warning: str) -> str:
 
 __all__ = [
     "DEFAULT_SITE_CRAWL_LIMIT",
+    "SITEMAP_SOURCE",
     "SITE_CRAWL_HEADERS",
     "SITE_CRAWL_TABLE_HEADERS",
     "SITE_CRAWL_TABLE_TOOLTIPS",
@@ -528,4 +548,5 @@ __all__ = [
     "SiteCrawlResult",
     "SpiderConfig",
     "normalize_site_url",
+    "with_default_scheme",
 ]

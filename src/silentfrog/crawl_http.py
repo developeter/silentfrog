@@ -3,14 +3,14 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 
 import aiohttp  # type: ignore[import]  # aiohttp lacks complete stubs in our environment
 from aiohttp import ClientSession, ClientTimeout  # type: ignore[import]  # aiohttp stubs missing
@@ -162,7 +162,7 @@ async def _image_info(
 
 def _cache_hint(headers: Any) -> str:
     cache_control = str(headers.get("Cache-Control", "") or "")
-    match = re.search(r"max-age\\s*=\\s*(\\d+)", cache_control, re.I)
+    match = re.search(r"max-age\s*=\s*(\d+)", cache_control, re.I)
     if match:
         return _human_duration(int(match.group(1)))
 
@@ -198,6 +198,124 @@ def _human_duration(seconds: int) -> str:
     return " ".join(parts)
 
 
+_PROBE_CACHE_CAP = 50_000
+# Apps started from the macOS Finder may open only 256 files, sockets included.
+_MAX_CONCURRENT_PROBES = 100
+
+
+class _ProbeCache:
+    """Crawl-wide single-flight cache of HEAD/GET probes. Navigation and footer
+    links repeat on every page, so without it a site crawl re-requests the same
+    few hundred URLs once per page.
+
+    A result that may be transient (unreachable, throttled, 5xx) is probed once
+    more on its next use and then kept, so one hiccup is not reported site-wide
+    and a dead host does not cost a timeout per page.
+
+    ``slots`` bounds probes in flight across the crawl. Waiting for one happens
+    before the request's timeout starts, so a queue never fails a healthy link."""
+
+    def __init__(self) -> None:
+        self.slots = asyncio.Semaphore(_MAX_CONCURRENT_PROBES)
+        self._by_target: dict[tuple[str, bool], asyncio.Future[_ProbeResponse]] = {}
+        self._retried: set[tuple[str, bool]] = set()
+
+    async def get(self, key: tuple[str, bool], probe: Callable[[], Awaitable[_ProbeResponse]]) -> _ProbeResponse:
+        pending = self._by_target.get(key)
+        if pending is not None:
+            return await asyncio.shield(pending)
+        future: asyncio.Future[_ProbeResponse] = asyncio.get_running_loop().create_future()
+        self._remember(key, future)
+        response = _ProbeResponse(0, {}, "error cancelled")
+        try:
+            response = await probe()
+        finally:
+            # Also reached when this caller is cancelled: waiters must resolve.
+            future.set_result(response)
+            self._forget_if_transient(key, response)
+        return response
+
+    def knows(self, key: tuple[str, bool]) -> bool:
+        return key in self._by_target
+
+    def put(self, key: tuple[str, bool], response: _ProbeResponse) -> None:
+        """Record an answer obtained without probing."""
+        if key in self._by_target:
+            return
+        future: asyncio.Future[_ProbeResponse] = asyncio.get_running_loop().create_future()
+        future.set_result(response)
+        self._remember(key, future)
+        self._forget_if_transient(key, response)
+
+    def _remember(self, key: tuple[str, bool], future: asyncio.Future[_ProbeResponse]) -> None:
+        if len(self._by_target) >= _PROBE_CACHE_CAP:
+            self._by_target.pop(next(iter(self._by_target)))
+        self._by_target[key] = future
+
+    def _forget_if_transient(self, key: tuple[str, bool], response: _ProbeResponse) -> None:
+        settled = 0 < response.status < 500 and response.status not in _BACKOFF_STATUSES
+        if settled or key in self._retried:
+            return
+        self._retried.add(key)
+        self._by_target.pop(key, None)
+
+
+_active_probe_cache: ContextVar[_ProbeCache | None] = ContextVar("silentfrog_probe_cache", default=None)
+
+
+@contextmanager
+def probe_cache_scope() -> Iterator[None]:
+    """Share probe results across the enclosed crawl or single-page audit. An
+    audit running inside a crawl joins the crawl's cache."""
+    if _active_probe_cache.get() is not None:
+        yield
+        return
+    token = _active_probe_cache.set(_ProbeCache())
+    try:
+        yield
+    finally:
+        _active_probe_cache.reset(token)
+
+
+def _probe_key(url: str, options: CrawlOptions, origin: str) -> tuple[str, bool]:
+    target = urldefrag(url).url
+    return target, bool(_scoped_extra_headers(options, origin, target))
+
+
+def remember_page_fetch(url: str, status: int, options: CrawlOptions, *, origin: str) -> None:
+    """The GET that loaded a page already answers any probe of that address
+    (its canonical, its redirect trace, links to it), so no HEAD is needed."""
+    cache = _active_probe_cache.get()
+    if cache is not None:
+        cache.put(_probe_key(url, options, origin), _ProbeResponse(status, {}))
+
+
+# A Crawl-delay of 15 s would turn the 50 link checks of one page into 12 minutes.
+_PACED_PROBE_BUDGET_S = 30.0
+
+
+def affordable_probes(urls: Iterable[str], options: CrawlOptions, *, origin: str = "") -> list[str]:
+    """``urls`` minus those that would wait past the time budget because their
+    host sets a Crawl-delay. Repeated addresses and cached answers cost nothing."""
+    if not options.gentle_mode or not options.respect_crawl_delay:
+        return list(urls)
+    cache = _active_probe_cache.get()
+    waited: dict[str, float] = {}
+    paid: set[tuple[str, bool]] = set()
+    kept: list[str] = []
+    for url in urls:
+        host = _host_key(url)
+        key = _probe_key(url, options, origin)
+        free = key in paid or (cache is not None and cache.knows(key))
+        total = waited.get(host, 0.0) + (0.0 if free else _HOST_DELAYS.get(host, 0.0))
+        if total > _PACED_PROBE_BUDGET_S:
+            continue
+        waited[host] = total
+        paid.add(key)
+        kept.append(url)
+    return kept
+
+
 async def _link_status(
     session: ClientSession, url: str, timeout: int, options: CrawlOptions, *, origin: str = ""
 ) -> int:
@@ -224,11 +342,23 @@ async def _polite_probe_response(
     """One polite probe. The session only carries identification headers; the
     user's custom headers are added here, per request, and only when ``url``
     is on the audited ``origin`` (D1)."""
-    host = _host_key(url)
-    extra = _scoped_extra_headers(options, origin, url)
-    async with _throttle_host(host, options):
-        await _apply_host_delay(host, options)
-        return await _probe_response(session, url, timeout, options, allow_redirects=allow_redirects, extra=extra)
+    key = _probe_key(url, options, origin)
+    target = key[0]
+    host = _host_key(target)
+    extra = _scoped_extra_headers(options, origin, target)
+    cache = _active_probe_cache.get()
+
+    async def probe() -> _ProbeResponse:
+        async with _throttle_host(host, options):
+            await _apply_host_delay(host, options)
+            async with cache.slots if cache else nullcontext():
+                return await _probe_response(
+                    session, target, timeout, options, allow_redirects=allow_redirects, extra=extra
+                )
+
+    if cache is None or allow_redirects:
+        return await probe()
+    return await cache.get(key, probe)
 
 
 async def _apply_host_delay(host: str, options: CrawlOptions) -> None:
@@ -320,7 +450,7 @@ async def _request_probe_response(
             allow_redirects=allow_redirects,
             timeout=ClientTimeout(total=timeout),
         ) as response:
-            return _ProbeResponse(int(response.status), dict(response.headers))
+            return _ProbeResponse(int(response.status), {"Location": response.headers.get("Location", "")})
     except Exception as exc:
         return _ProbeResponse(0, {}, f"error {exc.__class__.__name__}")
 

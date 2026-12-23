@@ -18,6 +18,7 @@ import silentfrog.crawl_http as crawl_http
 
 from .ai_citations import fetch_ai_citations
 from .ai_visibility import build_ai_visibility_payload
+from .bot_challenge import is_bot_challenge
 from .citation_advanced import extract_citation_advanced_signals
 from .citation_readiness_content import extract_citation_content_signals
 from .content_quality import extract_content_quality
@@ -43,6 +44,7 @@ from .eeat_signals import extract_eeat_signals
 from .fetchers import FetchOptions, FetchRequest, FetchStrategy
 from .http_client import HttpResponse
 from .keywords import _extract_keywords
+from .page_decoding import header_value, is_html, media_type
 from .parsers_meta import (
     _ai_crawl_matrix,
     _check_canonical,
@@ -67,7 +69,7 @@ from .schema_extractor import _extract_schema_all
 from .seo_basics import extract_seo_basics
 from .structure_signals import extract_structure_signals
 from .tech_stack import detect_tech
-from .transport import allow_private_network, insecure_tls, open_crawl_session
+from .transport import allow_private_network, insecure_tls, open_crawl_session, shared_connections
 from .web_hosts import registrable_domain, site_label
 
 # re-export host delay map for tests
@@ -84,6 +86,25 @@ _FAILURE_HINTS = {
         "tick 'Allow insecure TLS (skip certificate verification)' in Crawl settings and run again."
     ),
 }
+
+
+class NotHtmlError(RuntimeError):
+    """The URL answered with a file (PDF, image, feed...), so page checks such as
+    title or H1 would only produce false findings."""
+
+    def __init__(self, url: str, content_type: str) -> None:
+        super().__init__(f"{url} is not an HTML page (served as {content_type}), so there is nothing to audit.")
+        self.content_type = content_type
+
+
+class BotChallengeError(RuntimeError):
+    """The site answered with its anti-bot page, which says nothing about the real one."""
+
+    def __init__(self, url: str, status: int) -> None:
+        super().__init__(
+            f"{url} answered with an anti-bot page (HTTP {status}) instead of its content, so there is nothing "
+            "to audit. Retry later, or allow the audit through the site's bot protection."
+        )
 
 
 def _fetch_failure_message(url: str, error_kind: str = "") -> str:
@@ -130,6 +151,12 @@ async def _fetch_analysis_response(
         assert resp is not None
         if resp.status == 0 and not resp.body:
             raise RuntimeError(_fetch_failure_message(url, resp.error_kind))
+    if is_bot_challenge(resp.headers, resp.body):
+        raise BotChallengeError(url, resp.status)
+    content_type = header_value(resp.headers, "Content-Type")
+    crawl_http.remember_page_fetch(resp.url, resp.status, crawl_options, origin=url)
+    if resp.status < 400 and not is_html(content_type):
+        raise NotHtmlError(url, media_type(content_type))
     return resp, robots_snapshot
 
 
@@ -171,12 +198,37 @@ def _extract_plain_text(soup: BeautifulSoup) -> str:
     return soup.get_text(separator=" ", strip=True)
 
 
+def _links_to_probe(
+    page_url: str,
+    rows: list[list[str]],
+    crawl_options: CrawlOptions,
+    policy: ProfilePolicy,
+    robots: RobotsRules | None,
+    origin: str,
+) -> list[list[str]]:
+    """Rows whose HTTP status is checked. Like the crawl delay, the site's
+    robots.txt binds a gentle audit: links it closes to crawlers (often traps
+    that ban whoever requests them) are left alone."""
+    host = _host_key(page_url)
+    closed = robots if crawl_options.gentle_mode else None
+    allowed = [
+        row
+        for row in rows
+        if urlparse(row[0]).scheme in {"http", "https"}
+        and (closed is None or _host_key(row[0]) != host or closed.allows(crawl_options.user_agent, row[0]))
+    ]
+    capped = allowed[: policy.link_probe_cap or None]
+    affordable = set(crawl_http.affordable_probes((row[0] for row in capped), crawl_options, origin=origin))
+    return [row for row in capped if row[0] in affordable]
+
+
 async def _resolve_link_rows(
     page_url: str,
     soup: BeautifulSoup,
     timeout: int,
     crawl_options: CrawlOptions,
     policy: ProfilePolicy,
+    robots: RobotsRules | None,
     *,
     origin: str = "",
 ) -> list[list[str]]:
@@ -185,7 +237,7 @@ async def _resolve_link_rows(
     links_rows = _extract_links(page_url, soup)
     if not policy.probe_link_status:
         return links_rows
-    to_probe = links_rows if policy.link_probe_cap == 0 else links_rows[: policy.link_probe_cap]
+    to_probe = _links_to_probe(page_url, links_rows, crawl_options, policy, robots, origin)
     # Identification headers only on the shared session; the user's custom
     # headers/Cookie are added per request for same-origin targets (D1).
     async with open_crawl_session(headers=_base_headers(crawl_options)) as session:
@@ -229,7 +281,7 @@ async def _collect_analysis_sections(
     soup: BeautifulSoup,
     timeout: int,
     crawl_options: CrawlOptions,
-    robots_snapshot: dict[str, list[tuple[str, str]]] | None,
+    robots_snapshot: RobotsRules | None,
     policy: ProfilePolicy,
 ) -> dict[str, Any]:
     plain_text = _extract_plain_text(soup)
@@ -238,7 +290,9 @@ async def _collect_analysis_sections(
     image_rows = _extract_images(response.url, soup)
     # The credentials belong to the origin the user asked to audit.
     origin = _origin_of(request_url)
-    link_rows = await _resolve_link_rows(response.url, soup, timeout, crawl_options, policy, origin=origin)
+    link_rows = await _resolve_link_rows(
+        response.url, soup, timeout, crawl_options, policy, robots_snapshot, origin=origin
+    )
 
     canonical_url, is_self, many_canon, canon_status = await _check_canonical(
         response.url,
@@ -419,8 +473,10 @@ async def analyse(url: str, timeout: int = 10, options: CrawlOptions | None = No
     with (
         insecure_tls(enabled=crawl_options.allow_insecure_tls),
         allow_private_network(enabled=crawl_options.allow_private_network),
+        crawl_http.probe_cache_scope(),
     ):
-        return await _analyse(url, timeout, crawl_options)
+        async with shared_connections():
+            return await _analyse(url, timeout, crawl_options)
 
 
 async def _analyse(url: str, timeout: int, crawl_options: CrawlOptions) -> CrawlPayload:
@@ -766,6 +822,8 @@ async def analyse_images(
 
 
 __all__ = [
+    "BotChallengeError",
+    "NotHtmlError",
     "analyse",
     "analyse_images",
     "_extract_meta",

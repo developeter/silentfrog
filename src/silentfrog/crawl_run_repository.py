@@ -186,6 +186,10 @@ def _result_from_lightweight(light: LightweightAudit) -> SiteCrawlResult:
 
 
 def _result_from_row(light: LightweightAudit, payload: CrawlPayload | None) -> SiteCrawlResult:
+    return replace(_rebuilt_result(light, payload), discovered_from=light.discovered_from)
+
+
+def _rebuilt_result(light: LightweightAudit, payload: CrawlPayload | None) -> SiteCrawlResult:
     if light.http_status == "error":
         return SiteCrawlResult.failed(light.url, light.issue_summary)
     if light.http_status == "skipped":
@@ -442,7 +446,7 @@ def _lightweight_from_result(insertion_order: int, result: SiteCrawlResult) -> L
     return LightweightAudit(
         url=result.url,
         depth=0,
-        discovered_from="",
+        discovered_from=result.discovered_from,
         http_status=result.status,
         geo_score=result.geo_score,
         indexability=result.indexability,

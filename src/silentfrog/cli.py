@@ -342,6 +342,15 @@ def _print_encodable(text: str) -> None:
     print(text.encode(encoding, errors="replace").decode(encoding, errors="replace"))
 
 
+_PROGRESS_EVERY_PAGES = 25
+
+
+def _print_crawl_progress(event: dict[str, Any]) -> None:
+    completed = event.get("completed", 0)
+    if completed and completed % _PROGRESS_EVERY_PAGES == 0:
+        print(f"[crawl] {completed} pages done", file=sys.stderr, flush=True)
+
+
 async def _crawl_cmd(
     args: argparse.Namespace,
     crawl_fn: Any | None = None,
@@ -369,7 +378,9 @@ async def _crawl_cmd(
         crawl_options=crawl_options,
     )
     try:
-        report, run, diff = await run_scheduled_crawl(config, timeout=args.timeout, crawl_fn=crawl_fn)
+        report, run, diff = await run_scheduled_crawl(
+            config, timeout=args.timeout, crawl_fn=crawl_fn, on_event=_print_crawl_progress
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"[crawl] failed: {exc}", file=sys.stderr)
         return 1

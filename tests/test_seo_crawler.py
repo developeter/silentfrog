@@ -333,7 +333,7 @@ async def test_crawl_delay_respected(monkeypatch, aiohttp_server):
     monkeypatch.setattr(crawler.asyncio, "sleep", fake_sleep)
 
     async def html_handler(request):
-        return web.Response(text="<html><body>Hello</body></html>")
+        return web.Response(text='<html><body><a href="/next">Next</a></body></html>', content_type="text/html")
 
     app = web.Application()
     app.router.add_get("/", html_handler)
@@ -359,6 +359,25 @@ async def test_crawl_delay_respected(monkeypatch, aiohttp_server):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("gentle", "status"), [(True, ""), (False, "404")])
+async def test_a_gentle_audit_leaves_robots_closed_links_alone(aiohttp_server, gentle: bool, status: str):
+    async def handler(request):
+        pages = {
+            "/": ('<a href="/trap">Trap</a><a href="/open">Open</a>', "text/html"),
+            "/robots.txt": ("User-agent: *\nDisallow: /trap\n", "text/plain"),
+        }
+        text, kind = pages.get(request.path, ("", "text/html"))
+        return web.Response(text=text, content_type=kind, status=200 if request.path in pages else 404)
+
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", handler)
+    server = await aiohttp_server(app)
+    options = CrawlOptions.from_ui(gentle_mode=gentle, max_parallel=2)
+    payload = await crawler.analyse(str(server.make_url("/")), timeout=5, options=options)
+    assert {row[1]: row[4] for row in payload.links} == {"Trap": status, "Open": "404"}
+
+
+@pytest.mark.asyncio
 async def test_backoff_retries_on_429(monkeypatch, aiohttp_server):
     crawler._HOST_DELAYS.clear()
     call_count = {"value": 0}
@@ -366,7 +385,8 @@ async def test_backoff_retries_on_429(monkeypatch, aiohttp_server):
     async def handler(request):
         call_count["value"] += 1
         status = 429 if call_count["value"] == 1 else 200
-        return web.Response(status=status, text="<html><head><title>X</title></head><body></body></html>")
+        html = "<html><head><title>X</title></head><body></body></html>"
+        return web.Response(status=status, text=html, content_type="text/html")
 
     app = web.Application()
     app.router.add_get("/", handler)
@@ -396,7 +416,7 @@ async def test_custom_header_forwarded(aiohttp_server):
 
     async def handler(request):
         seen.append(request.headers.get("Authorization"))
-        return web.Response(text="<html><head><title>X</title></head><body></body></html>")
+        return web.Response(text="<html><head><title>X</title></head><body></body></html>", content_type="text/html")
 
     app = web.Application()
     app.router.add_get("/", handler)
@@ -421,7 +441,8 @@ async def test_gentle_mode_toggles_backoff_behavior(monkeypatch, aiohttp_server)
     async def handler(request):
         call_log.append(request.headers.get("User-Agent", ""))
         status = 429 if len(call_log) == 1 else 200
-        return web.Response(status=status, text="<html><head><title>X</title></head><body></body></html>")
+        html = "<html><head><title>X</title></head><body></body></html>"
+        return web.Response(status=status, text=html, content_type="text/html")
 
     app = web.Application()
     app.router.add_get("/", handler)

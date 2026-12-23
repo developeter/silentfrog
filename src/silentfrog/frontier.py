@@ -72,6 +72,7 @@ class CrawlFrontier:
         self._config = config
         self._queue: deque[tuple[str, int]] = deque()
         self._seen: set[str] = set()
+        self.limit_reached = False
 
     def seed(self, urls: list[str]) -> int:
         return sum(1 for url in urls if self.enqueue(url, depth=0))
@@ -90,6 +91,7 @@ class CrawlFrontier:
         if norm in self._seen:
             return False
         if len(self._seen) >= self._config.max_urls:
+            self.limit_reached = True
             return False
         self._seen.add(norm)
         return True

@@ -22,6 +22,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from .audit_issues import IssueSeverity
@@ -36,7 +37,7 @@ from .crawl_options import crawl_settings_summary
 from .crawl_store import CrawlStore
 from .hints import Hint, build_hints
 from .site_crawl_types import SiteCrawlConfig, SiteCrawlReport
-from .site_crawler import crawl_site
+from .site_crawler import ProgressCallback, crawl_site
 
 _CLI_CRAWLS_SUBDIR = "cli_crawls"
 # Mirrors site_crawl_gui.py's _STORED_CRAWL_RETENTION. Duplicated by value
@@ -85,6 +86,7 @@ async def run_scheduled_crawl(
     timeout: int,
     data_dir: Path | str | None = None,
     crawl_fn: CrawlFn | None = None,
+    on_event: ProgressCallback | None = None,
     history_store: CrawlHistoryStore | None = None,
 ) -> tuple[SiteCrawlReport, CrawlHistoryRun, CrawlHistoryDiff | None]:
     """Run one full site crawl, save it to history, and return its digest inputs.
@@ -96,7 +98,7 @@ async def run_scheduled_crawl(
     never leaves a locked sqlite file behind."""
     root = _cli_crawls_dir(data_dir)
     store = CrawlStore(_db_path_for_run(root))
-    crawl = crawl_fn or _default_crawl_fn
+    crawl = crawl_fn or partial(_default_crawl_fn, on_event=on_event)
     try:
         report = await crawl(config, timeout, store)
     finally:
@@ -107,8 +109,10 @@ async def run_scheduled_crawl(
     return report, run, diff
 
 
-async def _default_crawl_fn(config: SiteCrawlConfig, timeout: int, store: CrawlStore) -> SiteCrawlReport:
-    return await crawl_site(config, timeout=timeout, store=store)
+async def _default_crawl_fn(
+    config: SiteCrawlConfig, timeout: int, store: CrawlStore, *, on_event: ProgressCallback | None = None
+) -> SiteCrawlReport:
+    return await crawl_site(config, timeout=timeout, store=store, on_event=on_event)
 
 
 # --- digest content builders ------------------------------------------------
