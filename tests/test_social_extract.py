@@ -62,3 +62,11 @@ async def test_extract_social_cards_reports_issues(monkeypatch):
     assert any("image over 5" in msg.lower() for msg in og["issues"])
     assert any("very small" in msg.lower() for msg in og["issues"])
     assert any("unsupported twitter:card" in msg.lower() for msg in tw["issues"])
+
+
+@pytest.mark.asyncio
+async def test_missing_tags_are_reported_once_not_again_for_twitter() -> None:
+    soup = BeautifulSoup("<html><head><title>x</title></head></html>", "html.parser")
+    result = await parsers._extract_social_cards("https://example.com/", soup, download_images=False)
+    assert len(result["open_graph"]["issues"]) == 3
+    assert result["twitter"]["issues"] == []

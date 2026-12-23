@@ -99,7 +99,7 @@ def _payload(url: str, score: int, checks: list[dict]) -> CrawlPayload:
                     "image/png",
                     "2000",
                     "1500",
-                    "307200",
+                    "300.0 KiB",
                     "3600",
                     "lazy",
                     "",
@@ -112,11 +112,11 @@ def _payload(url: str, score: int, checks: list[dict]) -> CrawlPayload:
                 ],
             ],
             "links": [
-                [f"{url}other", "Other page", "Interno", "follow", "200", "", "body", "H2", "com"],
+                [f"{url}other", "Other page", "Internal", "follow", "200", "", "body", "H2", "com"],
                 [
                     "https://broken.example/dead",
                     "Dead link",
-                    "Esterno",
+                    "External",
                     "follow",
                     "404",
                     "Not found",
@@ -124,7 +124,7 @@ def _payload(url: str, score: int, checks: list[dict]) -> CrawlPayload:
                     "",
                     "example",
                 ],
-                ["https://e.com/nf", "No follow me", "Interno", "nofollow", "200", "", "footer", "", "com"],
+                ["https://e.com/nf", "No follow me", "Internal", "nofollow", "200", "", "footer", "", "com"],
             ],
             "schema": {
                 "summary": {"total": 1, "by_type": {"Article": 1}, "errors": ["Missing author"]},

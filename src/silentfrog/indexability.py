@@ -71,9 +71,14 @@ def _verdict(inputs: _IndexabilityInputs) -> str:
         return "Canonicalized elsewhere"
     if inputs.multiple_canonicals:
         return "Indexable with warnings"
-    if inputs.canonical_url and not _is_good_canonical_status(inputs.canonical_status):
+    # A blank status means the profile did not probe the canonical, not that it failed.
+    if inputs.canonical_status and not _is_good_canonical_status(inputs.canonical_status):
         return "Indexable with warnings"
     return "Indexable"
+
+
+def _yes_no(value: bool) -> str:
+    return "Yes" if value else "No"
 
 
 def build_indexability_rows(
@@ -113,14 +118,14 @@ def build_indexability_rows(
         ["Final URL", final_url or "-"],
         ["Final status", final_status or "-"],
         ["Redirect hops", str(hops)],
-        ["Crawl allowed by robots.txt", "Yes" if crawl_allowed else "No"],
+        ["Crawl allowed by robots.txt", _yes_no(crawl_allowed)],
         ["Meta / X-Robots-Tag", meta_robots or "-"],
         ["Index directive", index_directive],
         ["Follow directive", follow_directive],
         ["Canonical URL", canonical_url or "-"],
-        ["Canonical self-reference", "Yes" if canonical_self else "No"],
+        ["Canonical self-reference", _yes_no(canonical_self) if canonical_url else "-"],
         ["Canonical status", canonical_status or "-"],
-        ["Multiple canonicals", "Yes" if multiple_canonicals else "No"],
+        ["Multiple canonicals", _yes_no(multiple_canonicals)],
         ["Overall verdict", verdict],
     ]
 

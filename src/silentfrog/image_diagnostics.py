@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 
 IMAGE_HEADERS = [
@@ -41,7 +42,16 @@ DIAGNOSTIC_COL = 15
 _LEGACY_ROW_LENGTH = 10
 _ROW_LENGTH = len(IMAGE_HEADERS)
 _NEXT_GEN_MIMES = {"image/avif", "image/webp"}
+NEXT_GEN_FORMAT = "Next-gen format"
 INFERRED_SIZES_PREFIX = "Inferred: "
+# Only width descriptors need `sizes`; the browser ignores it for these.
+_SIZES_NOT_NEEDED = (f"{INFERRED_SIZES_PREFIX}srcset densities", f"{INFERRED_SIZES_PREFIX}picture media")
+# Image analysis reports a failed download in the Type cell as "Failed: HTTP 404".
+LOAD_FAILURE_PREFIX = "Failed: "
+LOAD_FAILURE_NOTE = "Image does not load"
+# Set while parsing: an empty Alt cell alone cannot tell alt="" from no alt.
+MISSING_ALT_NOTE = "No alt attribute"
+NOTE_SEPARATOR = "; "
 _LEGACY_FORMAT_HINTS = {
     "image/jpeg": "Consider WebP or AVIF",
     "image/jpg": "Consider WebP or AVIF",
@@ -49,6 +59,10 @@ _LEGACY_FORMAT_HINTS = {
     "image/gif": "Consider video or WebP",
     "image/bmp": "Consider WebP or AVIF",
 }
+# Below this a new format saves too little to act on (same floor as Lighthouse).
+_FORMAT_ADVICE_FLOOR = 8 * 1024
+_SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*([KMGT]?)(?:I?B)?", re.I)
+_SIZE_PREFIXES = ("", "K", "M", "G", "T")
 
 
 def _text(value: object) -> str:
@@ -60,6 +74,14 @@ def _to_int(value: object) -> int:
         return int(_text(value))
     except (TypeError, ValueError):
         return 0
+
+
+def size_in_bytes(value: object) -> int:
+    """Bytes behind ``420.5 KiB`` or a plain number; -1 when there is no measure."""
+    match = _SIZE.fullmatch(_text(value))
+    if not match:
+        return -1
+    return int(float(match[1].replace(",", ".")) * 1024 ** _SIZE_PREFIXES.index(match[2].upper()))
 
 
 def has_explicit_sizes(value: object) -> bool:
@@ -76,8 +98,14 @@ def format_hint_for_mime(mime: object) -> str:
     if not normalized or normalized == "-":
         return ""
     if normalized in _NEXT_GEN_MIMES:
-        return "Next-gen format"
+        return NEXT_GEN_FORMAT
     return _LEGACY_FORMAT_HINTS.get(normalized, "")
+
+
+def _format_hint(row: Sequence[str]) -> str:
+    hint = format_hint_for_mime(row[TYPE_COL])
+    small = 0 <= size_in_bytes(row[SIZE_COL]) < _FORMAT_ADVICE_FLOOR
+    return "" if small and hint != NEXT_GEN_FORMAT else hint
 
 
 def responsive_label(candidate_count: int) -> str:
@@ -98,20 +126,26 @@ def diagnostic_text(row: Sequence[str]) -> str:
     analysed = _has_analysis_data(row)
 
     notes: list[str] = []
+    if row[TYPE_COL].startswith(LOAD_FAILURE_PREFIX):
+        notes.append(f"{LOAD_FAILURE_NOTE} ({row[TYPE_COL].removeprefix(LOAD_FAILURE_PREFIX)})")
+    if MISSING_ALT_NOTE in row[DIAGNOSTIC_COL]:
+        notes.append(MISSING_ALT_NOTE)
     if not declared_width or not declared_height:
         notes.append("Missing width/height attributes")
     if analysed and not _text(row[CACHE_COL]):
         notes.append("No cache TTL exposed")
-    if format_hint and format_hint != "Next-gen format":
+    if format_hint and format_hint != NEXT_GEN_FORMAT:
         notes.append(format_hint)
     if declared_width and declared_height and actual_width and actual_height:
-        too_wide = actual_width >= declared_width * 2
-        too_tall = actual_height >= declared_height * 2
+        # Twice the slot is the normal size for high-density screens.
+        too_wide = actual_width > declared_width * 2
+        too_tall = actual_height > declared_height * 2
         if too_wide or too_tall:
             notes.append("Source much larger than declared slot")
-    if responsive not in {"", "1 candidate"} and not has_explicit_sizes(sizes):
+    needs_sizes = not has_explicit_sizes(sizes) and not _text(sizes).startswith(_SIZES_NOT_NEEDED)
+    if responsive not in {"", "1 candidate"} and needs_sizes:
         notes.append("Responsive candidates without sizes")
-    return "; ".join(notes) or "OK"
+    return NOTE_SEPARATOR.join(notes) or "OK"
 
 
 def _normalize_legacy_row(values: Sequence[object]) -> list[str]:
@@ -154,7 +188,7 @@ def normalize_image_row(row: Sequence[object]) -> list[str]:
     if normalized[RESPONSIVE_COL].isdigit():
         normalized[RESPONSIVE_COL] = responsive_label(int(normalized[RESPONSIVE_COL]))
     if not normalized[FORMAT_HINT_COL]:
-        normalized[FORMAT_HINT_COL] = format_hint_for_mime(normalized[TYPE_COL])
+        normalized[FORMAT_HINT_COL] = _format_hint(normalized)
     normalized[DIAGNOSTIC_COL] = diagnostic_text(normalized)
     return normalized
 
@@ -170,7 +204,7 @@ def merge_image_row(current: Sequence[object], update: Sequence[object]) -> list
     row[ACTUAL_HEIGHT_COL] = actual_height or row[ACTUAL_HEIGHT_COL]
     row[SIZE_COL] = size or row[SIZE_COL]
     row[CACHE_COL] = cache or row[CACHE_COL]
-    row[FORMAT_HINT_COL] = format_hint_for_mime(row[TYPE_COL])
+    row[FORMAT_HINT_COL] = _format_hint(row)
     row[DIAGNOSTIC_COL] = diagnostic_text(row)
     return row
 

@@ -14,6 +14,7 @@ from qtpy.QtGui import QPalette
 from .ai_visibility import ai_visibility_summary_tooltip
 from .content_quality import build_content_quality_rows
 from .crawl_types import (
+    AiVisibilityCheck,
     AiVisibilityPayload,
     ContentQuality,
     KeywordEntry,
@@ -51,6 +52,7 @@ from .perf_metrics import (
     performance_summary_tooltip,
     performance_third_party_hosts_tooltip,
 )
+from .serp_audit_view import serp_audit_rows
 from .tech_extraction_view import extraction_rows, tech_rows
 from .theme import current_theme
 
@@ -105,6 +107,13 @@ def _configure_table_view_geometry(view: QtWidgets.QTableView) -> None:
     view.setSizeAdjustPolicy(QtWidgets.QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
 
 
+def _enable_sorting(view: QtWidgets.QTableView) -> None:
+    """Sort on header click only. Qt's default is column 0 descending, which
+    scrambles rows already built in a meaningful order (heaviest first, ...)."""
+    _header(view).setSortIndicator(-1, QtCore.Qt.SortOrder.AscendingOrder)
+    view.setSortingEnabled(True)
+
+
 def _rich_label(tooltip: str = "") -> QtWidgets.QLabel:
     label = QtWidgets.QLabel()
     label.setWordWrap(True)
@@ -127,6 +136,21 @@ def _is_dark(widget: QtWidgets.QWidget) -> bool:
 
 
 class _TooltipTableView(QtWidgets.QTableView):
+    """Table with per-cell tooltips and a sentence in place of an empty body."""
+
+    empty_text = ""
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:
+        super().paintEvent(event)
+        model = self.model()
+        if not self.empty_text or model is None or model.rowCount():
+            return
+        painter = QtGui.QPainter(self.viewport())
+        painter.setPen(self.palette().color(QPalette.ColorRole.PlaceholderText))
+        flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+        painter.drawText(self.viewport().rect().adjusted(24, 0, -24, 0), flags, self.empty_text)
+        painter.end()
+
     def viewportEvent(self, event: QtCore.QEvent) -> bool:
         if event.type() != QtCore.QEvent.Type.ToolTip:
             return super().viewportEvent(event)
@@ -162,9 +186,12 @@ class _TooltipHeaderView(QtWidgets.QHeaderView):
 
 
 class TableTab(QtWidgets.QWidget):
+    EMPTY_TEXT = ""  # shown when the audit found no rows
+
     def __init__(self, sorting: bool = True, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._table = _TooltipTableView()
+        self._table.empty_text = self.EMPTY_TEXT
         _configure_table_view_geometry(self._table)
         self._table.setHorizontalHeader(_TooltipHeaderView(QtCore.Qt.Orientation.Horizontal, self._table))
         # GUI polish: zebra rows + gridless + taller rows + no number gutter.
@@ -173,7 +200,8 @@ class TableTab(QtWidgets.QWidget):
         self._table.setAlternatingRowColors(True)
         self._table.verticalHeader().setVisible(False)
         self._table.verticalHeader().setDefaultSectionSize(34)
-        self._table.setSortingEnabled(sorting)
+        if sorting:
+            _enable_sorting(self._table)
         header = _header(self._table)
         header.setSectionsClickable(sorting)
         header.setSortIndicatorShown(sorting)
@@ -221,7 +249,7 @@ class SocialTab(QtWidgets.QWidget):
             view.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
         self._issues = QtWidgets.QTableView()
         _configure_table_view_geometry(self._issues)
-        self._issues.setSortingEnabled(True)
+        _enable_sorting(self._issues)
         layout = QtWidgets.QVBoxLayout(self)
         previews = QtWidgets.QHBoxLayout()
         og_box = QtWidgets.QVBoxLayout()
@@ -307,20 +335,26 @@ class SocialTab(QtWidgets.QWidget):
 class MetaTab(TableTab):
     def update(self, rows: list[list[str]]) -> None:
         self.set_model(MetaModel(rows))
+        _set_header_modes(_header(self.view), (1, QtWidgets.QHeaderView.Stretch))
 
     def clear(self) -> None:
         self.set_model(MetaModel([], add_placeholders=False))
 
 
 class HeadersTab(TableTab):
+    EMPTY_TEXT = "No headings (H1-H6) on this page."
+
     def __init__(self) -> None:
         super().__init__(sorting=True)
 
-    def update(self, rows: list[list[str]], title: str | None = None) -> None:
-        self.set_model(HeaderModel(rows, title))
+    def update(self, rows: list[list[str]]) -> None:
+        self.set_model(HeaderModel(rows))
+        _set_header_modes(_header(self.view), (1, QtWidgets.QHeaderView.Stretch))
 
 
 class ImagesTab(TableTab):
+    EMPTY_TEXT = "No images on this page."
+
     def __init__(self) -> None:
         super().__init__(sorting=True)
         self._rows: list[list[str]] = []
@@ -349,6 +383,8 @@ class ImagesTab(TableTab):
 
 
 class LinksTab(TableTab):
+    EMPTY_TEXT = "No links on this page."
+
     def update(self, rows: list[list[str]]) -> None:
         self.set_model(LinksModel(rows))
         self.view.setAlternatingRowColors(False)
@@ -376,13 +412,16 @@ class RedirectTab(TableTab):
 
 class CanonicalTab(TableTab):
     def update(self, data: dict[str, object]) -> None:
+        target = str(data.get("target") or "-")
+        is_self = "Yes" if data.get("self") else "No"
         rows = [
-            ["Canonical URL", data.get("target", "") or ""],
-            ["Self-referencing", "Yes" if data.get("self") else "No"],
+            ["Canonical URL", target],
+            ["Self-referencing", is_self if target != "-" else "-"],
             ["Multiple canonicals", "Yes" if data.get("multiple") else "No"],
-            ["Canonical status", data.get("status", "") or ""],
+            ["Canonical status", str(data.get("status") or "-")],
         ]
         self.set_model(CanonicalModel(["Check", "Value"], rows))
+        _set_header_modes(_header(self.view), (1, QtWidgets.QHeaderView.Stretch))
 
 
 class IndexabilityTab(TableTab):
@@ -409,8 +448,11 @@ class ContentQualityTab(TableTab):
 
 
 class RobotsTab(TableTab):
+    def __init__(self) -> None:
+        super().__init__(sorting=False)  # a directive only means something under its User-Agent line
+
     def update(self, meta_robots: str, robots_map: dict[str, list[tuple[str, str]]]) -> None:
-        rows: list[list[str]] = [["Meta / X-Robots-Tag", meta_robots or ""], ["", ""]]
+        rows: list[list[str]] = [["Meta / X-Robots-Tag", meta_robots or "-"]]
         for agent, directives in robots_map.items():
             rows.append([f"User-Agent: {agent}", ""])
             rows.extend([[verb, path] for verb, path in directives])
@@ -421,6 +463,8 @@ class RobotsTab(TableTab):
 
 
 class HreflangTab(TableTab):
+    EMPTY_TEXT = "No hreflang tags. Only pages that exist in several languages need them."
+
     def update(self, rows: list[list[str]]) -> None:
         self.set_model(HreflangModel(HREFLANG_HEADERS, rows))
         _set_header_modes(_header(self.view), (1, QtWidgets.QHeaderView.Stretch))
@@ -562,16 +606,9 @@ class BotMatrixTab(TableTab):
         )
         _set_header_modes(
             _header(self.view),
-            (0, QtWidgets.QHeaderView.ResizeToContents),
-            (1, QtWidgets.QHeaderView.Fixed),
-            (2, QtWidgets.QHeaderView.Fixed),
-            (3, QtWidgets.QHeaderView.Fixed),
-            (4, QtWidgets.QHeaderView.Fixed),
+            *((column, QtWidgets.QHeaderView.ResizeToContents) for column in range(5)),
             (5, QtWidgets.QHeaderView.Stretch),
         )
-        header = _header(self.view)
-        for col in (1, 2, 3, 4):
-            header.resizeSection(col, 90)
 
     @staticmethod
     def _unpack(data: object) -> tuple[list[list[str]], dict | None, dict | None, dict | None]:
@@ -626,13 +663,6 @@ _BOT_STATUS_GLYPHS = {
     "warning": "!",
     "critical": "✗",  # ✗
     "info": "–",  # –
-}
-# Fixed pens for the saturated chips; "info" falls back to the theme text
-# colour so the dash reads on both light and dark palettes.
-_BOT_GLYPH_PENS = {
-    "good": QtGui.QColor("#ffffff"),
-    "warning": QtGui.QColor("#1a1a1a"),
-    "critical": QtGui.QColor("#ffffff"),
 }
 
 
@@ -691,7 +721,7 @@ class _ChipDelegate(QtWidgets.QStyledItemDelegate):
         self, painter: QtGui.QPainter, option: QtWidgets.QStyleOptionViewItem, index: QtCore.QModelIndex
     ) -> None:
         key = _bot_status_key(str(index.data(QtCore.Qt.ItemDataRole.UserRole) or ""))
-        painter.setPen(_BOT_GLYPH_PENS.get(key, option.palette.text().color()))
+        painter.setPen(option.palette.text().color())
         font = QtGui.QFont(painter.font())
         font.setBold(True)
         painter.setFont(font)
@@ -741,10 +771,18 @@ def _badge_status(status: str, measured: bool) -> str:
     return status if measured else "info"
 
 
+_CHECK_URGENCY = {"critical": 0, "warning": 1}
+
+
+def _check_urgency(check: AiVisibilityCheck) -> int:
+    return _CHECK_URGENCY.get(check.status, 3 if check.unmeasured else 2)
+
+
 class AiVisibilityTab(TableTab):
     def __init__(self) -> None:
         super().__init__(sorting=True)
         self._geo_score = _rich_label(_GEO_SCORE_TOOLTIP)
+        self._geo_score.setWordWrap(False)
         self._summary = _rich_label(ai_visibility_summary_tooltip())
         # v1.1 N5a-fix — "GEO checks enabled" badge row at the top
         # surfaces which v1.1 measurement groups are actually
@@ -766,8 +804,7 @@ class AiVisibilityTab(TableTab):
 
         self._score_history = _Sparkline()
         self._score_history.setToolTip(
-            "GEO Score history. The line auto-scales to the range of the recorded runs; "
-            "feed it via AiVisibilityTab.set_score_history([int, ...])."
+            "GEO Score of this page over the recorded audits. The line is scaled to their range."
         )
         header_row = QtWidgets.QWidget()
         header_layout = QtWidgets.QHBoxLayout(header_row)
@@ -829,6 +866,7 @@ class AiVisibilityTab(TableTab):
             f"<b>Warnings:</b> {summary.warning_count} &nbsp; "
             f"<b>Critical:</b> {summary.critical_count}"
         )
+        checks = sorted(payload.checks, key=_check_urgency)
         rows = [
             [
                 check.area,
@@ -837,9 +875,9 @@ class AiVisibilityTab(TableTab):
                 check.details or "-",
                 check.recommendation or "-",
             ]
-            for check in payload.checks
+            for check in checks
         ]
-        check_keys = [check.key or "ai_visibility" for check in payload.checks]
+        check_keys = [check.key or "ai_visibility" for check in checks]
         if not rows:
             rows = [["Info", "No AI visibility data yet", "-", "Run an analysis to populate this tab.", "-"]]
             check_keys = ["ai_visibility"]
@@ -856,6 +894,8 @@ class AiVisibilityTab(TableTab):
 
 
 class KeywordsTab(TableTab):
+    EMPTY_TEXT = "No keywords: the page has too little readable text."
+
     def __init__(self) -> None:
         super().__init__(sorting=True)
         self._summary = _rich_label()
@@ -1664,7 +1704,7 @@ class SerpTab(QtWidgets.QWidget):
         self.preview.setOpenExternalLinks(True)
         self.table = QtWidgets.QTableView()
         _configure_table_view_geometry(self.table)
-        self.table.setSortingEnabled(False)
+        self.table.verticalHeader().setVisible(False)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.preview)
@@ -1672,14 +1712,11 @@ class SerpTab(QtWidgets.QWidget):
         self._model: QtCore.QAbstractTableModel | None = None
 
     def update(self, serp: dict[str, str], audit: dict[str, str]) -> None:
-        description = serp.get("description", "")
-        if len(description) > 160:
-            description = description[:157].rstrip() + ""
-
+        safe = {key: _html.escape(str(value or "")) for key, value in serp.items()}
         self.preview.setStyleSheet("background:#ffffff;color:#202124;border:1px solid #d0d0d0;")
         favicon_html = ""
-        if serp.get("favicon"):
-            favicon_html = f"<img src=\"{serp['favicon']}\" width='30' height='30' alt='icon'/>"
+        if safe.get("favicon"):
+            favicon_html = f"<img src='{safe['favicon']}' width='30' height='30' alt='icon'/>"
         serp_html = f"""
         <div style='font-family:Roboto,Arial,sans-serif;font-size:14px;line-height:1.3;background:#ffffff;color:#202124;padding:8px'>
            <table cellpadding='0' cellspacing='0' style='border:none;margin:0;padding:0'>
@@ -1688,44 +1725,35 @@ class SerpTab(QtWidgets.QWidget):
                   {favicon_html}
                 </td>
                 <td style='font-size:14px;color:#202124;font-weight:500;vertical-align:bottom'>
-                  {serp.get("site_name", "")}
+                  {safe.get("site_name", "")}
                 </td>
               </tr>
               <tr>
                 <td style='font-size:12px;color:#4d5156;vertical-align:top'>
-                  {serp.get("breadcrumb", "")}
+                  {safe.get("breadcrumb", "")}
                 </td>
               </tr>
             </table>
             <div>
-                <a href='{serp.get("url", "")}'
+                <a href='{safe.get("url", "")}'
                 style='font-size:18px;font-weight:400;color:#1a0dab;text-decoration:none;display:inline-block;max-width:600px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'>
-                    {serp.get("title", "")}
+                    {safe.get("title", "")}
                 </a>
             </div>
             <div style='font-size:14px;color:#4d5156;margin-top:3px;max-width:600px'>
-                {description}
+                {safe.get("description", "")}
             </div>
         </div>
         """
         self.preview.setHtml(serp_html)
 
-        rows = [
-            ["Length (chars)", audit.get("char_len", "")],
-            ["Length (pixels)", audit.get("px_len", "")],
-            ["> 60 chars", audit.get("too_long", "")],
-            ["< 30 chars", audit.get("too_short", "")],
-            ["> 561 px", audit.get("px_over", "")],
-            ["< 200 px", audit.get("px_under", "")],
-            ["Equals H1", audit.get("equals_h1", "")],
-            ["Missing", audit.get("missing", "")],
-        ]
-        self._model = SerpAuditModel(["Check", "Result"], rows)
+        self._model = SerpAuditModel(serp_audit_rows(audit))
         self.table.setModel(self._model)
-        self.table.resizeColumnsToContents()
-        header = self.table.horizontalHeader()
-        if header is not None:
-            header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        _set_header_modes(
+            _header(self.table),
+            (0, QtWidgets.QHeaderView.ResizeToContents),
+            (1, QtWidgets.QHeaderView.Stretch),
+        )
 
 
 __all__ = [

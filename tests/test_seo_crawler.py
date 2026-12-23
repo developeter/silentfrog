@@ -2,7 +2,6 @@ import asyncio
 import dataclasses
 import functools
 import types
-import warnings
 from pathlib import Path
 
 import aiohttp  # type: ignore[reportMissingImports]
@@ -23,19 +22,6 @@ from silentfrog.image_diagnostics import (  # type: ignore[reportMissingImports]
 from silentfrog.robots_simulator import parse_robots  # type: ignore[reportMissingImports]
 from silentfrog.seo_crawler import analyse, analyse_images  # type: ignore[reportMissingImports]
 from silentfrog.transport import allow_private_network  # type: ignore[reportMissingImports]
-
-# ------------------------------------------------------------------
-# Silence third-party warning inside pyRdfa only
-# ------------------------------------------------------------------
-warnings.filterwarnings(
-    "ignore",
-    message=r"datetime\.datetime\.utcnow\(\) is deprecated",
-    category=DeprecationWarning,
-    module=r"pyRdfa\.options",
-)
-
-# Silence pyRdfa's deprecated datetime.utcnow() once for this module
-pytestmark = pytest.mark.filterwarnings("ignore:datetime\\.datetime\\.utcnow\\(\\) is deprecated:DeprecationWarning")
 
 FIXTURES = Path(__file__).resolve().parents[1] / "docs" / "tests" / "fixtures"
 HTML = (FIXTURES / "example_page.html").read_text(encoding="utf-8")

@@ -1714,7 +1714,7 @@ class SiteCrawlDetailDialog(QtWidgets.QDialog):
             tab.update(value)
             entries.append(TabEntry(label, tab))
         headers_tab = HeadersTab()
-        headers_tab.update(data.get("headers", []), _title_from_meta(data.get("meta", [])))
+        headers_tab.update(data.get("headers", []))
         entries.append(TabEntry("Header H1-H6", headers_tab))
         return tuple(entries)
 
@@ -1894,15 +1894,6 @@ def _write_redirect_map_csv(redirect_map: RedirectMap, target: Path) -> None:
         writer.writerow(["old_url", "new_url"])
         for suggestion in redirect_map.suggestions:
             writer.writerow([suggestion.old_url, suggestion.new_url])
-
-
-def _title_from_meta(rows: object) -> str:
-    if not isinstance(rows, list):
-        return ""
-    for row in rows:
-        if isinstance(row, list) and len(row) > 1 and str(row[0]).lower() == "title":
-            return str(row[1])
-    return ""
 
 
 def _is_error_status(status: str) -> bool:

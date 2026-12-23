@@ -844,11 +844,14 @@ def _build_citation_checks(
         "citation_social",
     )
     meta_directives = {part.strip().lower() for part in str(meta_robots or "").split(",") if part.strip()}
-    stability_status = "good"
+    # A page without a canonical tag is its own canonical, so only a tag that
+    # points elsewhere is a defect.
+    canonicalized_elsewhere = bool(canonical.target) and not canonical.is_self
+    stability_status = "good" if canonical.is_self else "info"
+    if redirect.hops > 0 or canonicalized_elsewhere or canonical.multiple:
+        stability_status = "warning"
     if "noindex" in meta_directives:
         stability_status = "critical"
-    elif redirect.hops > 0 or not canonical.is_self or canonical.multiple:
-        stability_status = "warning"
     stability_check = _check(
         "Citation readiness",
         "The page is a stable canonical source",

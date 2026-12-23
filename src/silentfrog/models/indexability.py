@@ -6,6 +6,9 @@ from qtpy.QtCore import Qt
 from ..theme import StatusBrushPalette, status_brushes
 from .base import GenericModel
 
+# A page without these is still indexable: "-" is information, not a defect.
+_OPTIONAL_SIGNALS = frozenset({"meta / x-robots-tag", "canonical url", "canonical self-reference", "canonical status"})
+
 
 class IndexabilityModel(GenericModel):
     def __init__(self, headers: list[str], rows: list[list[str]]) -> None:
@@ -55,8 +58,6 @@ class IndexabilityModel(GenericModel):
 
     def _meta_robots_background(self, value: object):
         lowered = self._lower(value)
-        if lowered == "-":
-            return self._brushes.warn
         if "noindex" in lowered or lowered == "none":
             return self._brushes.bad
         if "nofollow" in lowered:
@@ -70,7 +71,7 @@ class IndexabilityModel(GenericModel):
         return self._brushes.good if self._lower(value) == "follow" else self._brushes.warn
 
     def _canonical_url_background(self, value: object):
-        return self._brushes.good if str(value or "").strip() not in {"", "-"} else self._brushes.warn
+        return self._brushes.good
 
     def _canonical_self_background(self, value: object):
         return self._brushes.good if self._lower(value).startswith("y") else self._brushes.warn
@@ -79,7 +80,7 @@ class IndexabilityModel(GenericModel):
         status = self._int_value(value)
         if status is not None and 200 <= status < 400:
             return self._brushes.good
-        return self._brushes.warn if str(value or "").strip() == "-" else self._brushes.bad
+        return self._brushes.bad
 
     def _multiple_canonicals_background(self, value: object):
         return self._brushes.bad if self._lower(value).startswith("y") else self._brushes.good
@@ -96,6 +97,8 @@ class IndexabilityModel(GenericModel):
     def _background_for(self, row: int):
         key = str(self._rows[row][0] or "").lower()
         value = self._rows[row][1] or ""
+        if value == "-" and key in _OPTIONAL_SIGNALS:
+            return None
         handler = self._background_handlers.get(key)
         return handler(value) if handler else None
 

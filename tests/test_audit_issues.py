@@ -46,7 +46,7 @@ def _payload(url: str = "https://example.com/page") -> CrawlPayload:
                 [
                     "https://example.com/missing",
                     "Missing",
-                    "Interno",
+                    "Internal",
                     "follow",
                     "404",
                     "Client error",

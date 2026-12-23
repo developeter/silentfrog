@@ -14,6 +14,7 @@ from ..crawl_types import CrawlPayload
 from ..hreflang_validator import HREFLANG_HEADERS
 from ..image_diagnostics import IMAGE_HEADERS, normalize_image_rows
 from ..indexability import build_indexability_rows
+from ..serp_audit_view import serp_audit_rows
 from ..site_crawl_types import SITE_CRAWL_HEADERS, SiteCrawlReport, SiteCrawlResult
 from ..tech_extraction_view import SHEET_HEADERS as _TECH_HEADERS
 from ..tech_extraction_view import sheet_rows as _tech_sheet_rows
@@ -651,9 +652,7 @@ def _serp_detail_rows(rows: _PayloadRows) -> list[list[object]]:
 
 def _serp_rows(url: str, payload: CrawlPayload) -> list[list[object]]:
     preview = [[url, "Preview", key.replace("_", " ").title(), value] for key, value in payload.serp.to_dict().items()]
-    audit = [
-        [url, "Audit", key.replace("_", " ").title(), value] for key, value in payload.serp_audit.to_dict().items()
-    ]
+    audit = [[url, "Audit", row.label, row.value] for row in serp_audit_rows(payload.serp_audit.to_dict())]
     return [*preview, *audit]
 
 

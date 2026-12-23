@@ -42,7 +42,7 @@ def _payload(
                 [
                     "https://example.com/target",
                     "Anchor",
-                    "Interno",
+                    "Internal",
                     "follow",
                     "200",
                     "OK",

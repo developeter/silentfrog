@@ -137,7 +137,7 @@ def _sample_payload() -> CrawlPayload:
             [
                 "https://example.com",
                 "Example anchor",
-                "Interno",
+                "Internal",
                 "follow",
                 "200",
                 "OK",
@@ -377,7 +377,7 @@ TABLE_TAB_CASES: tuple[
                 [
                     "https://example.com",
                     "Example anchor",
-                    "Interno",
+                    "Internal",
                     "follow",
                     "200",
                     "OK",
@@ -452,14 +452,6 @@ TABLE_TAB_CASES: tuple[
                 "heading_structure": "Good",
                 "verdict": "Strong",
             },
-        ),
-        {1: QtWidgets.QHeaderView.Stretch},
-    ),
-    (
-        RobotsTab,
-        (
-            "noindex",
-            {"*": [("Allow", "/"), ("Disallow", "/tmp")]},
         ),
         {1: QtWidgets.QHeaderView.Stretch},
     ),
@@ -1840,10 +1832,10 @@ def test_serp_tab_snapshot(qtbot):
     assert tab.preview.styleSheet() == "background:#ffffff;color:#202124;border:1px solid #d0d0d0;"
     model = tab.table.model()
     assert model is not None
-    assert model.rowCount() == 8
+    assert model.rowCount() == 3
     header = tab.table.horizontalHeader()
     assert isinstance(header, QtWidgets.QHeaderView)
-    assert header.sectionResizeMode(1) == QtWidgets.QHeaderView.ResizeToContents
+    assert header.sectionResizeMode(1) == QtWidgets.QHeaderView.Stretch
 
     normalized_html = _normalize_html(tab.preview.toHtml())
     expected_html = _normalize_html(SERP_SNAPSHOT.read_text(encoding="utf-8"))

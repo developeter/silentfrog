@@ -83,7 +83,7 @@ async def test_private_network_audit_never_asks_google_for_the_favicon(aiohttp_s
     assert fetched[0].endswith("/favicon.ico")
 
 
-async def test_public_audit_keeps_the_google_favicon_fallback(monkeypatch):
+async def test_public_audit_asks_the_site_itself_for_the_favicon(monkeypatch):
     fetched: list[str] = []
 
     async def record(url: str) -> str:
@@ -95,4 +95,4 @@ async def test_public_audit_keeps_the_google_favicon_fallback(monkeypatch):
 
     await parsers_meta._make_serp_snippet(soup, "https://example.com/")
 
-    assert fetched == ["https://www.google.com/s2/favicons?sz=48&domain=example.com"]
+    assert fetched == ["https://example.com/favicon.ico"]

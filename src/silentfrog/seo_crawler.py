@@ -9,7 +9,7 @@ import asyncio
 import os
 import sys
 from dataclasses import replace
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Comment
@@ -43,6 +43,7 @@ from .discovery_files import fetch_discovery_files
 from .eeat_signals import extract_eeat_signals
 from .fetchers import FetchOptions, FetchRequest, FetchStrategy
 from .http_client import HttpResponse
+from .image_diagnostics import LOAD_FAILURE_PREFIX
 from .keywords import _extract_keywords
 from .page_decoding import header_value, is_html, media_type
 from .parsers_meta import (
@@ -56,7 +57,7 @@ from .parsers_meta import (
     _extract_social_cards,
     _make_serp_snippet,
     _meta_robots_value,
-    _serp_preview,
+    _page_title,
     _title_audit,
     _update_link_statuses,
     extract_pseudo_links,
@@ -316,7 +317,7 @@ async def _collect_analysis_sections(
     meta_robots = _meta_robots_value(response.headers, soup)
     robots_rules = robots_snapshot or await _parse_robots(request_url, timeout=timeout, options=crawl_options)
     robots_map = robots_rules.directive_map()
-    serp_snippet = await _make_serp_snippet(soup, response.url, private_network=crawl_options.allow_private_network)
+    serp_snippet = await _make_serp_snippet(soup, response.url)
     discovery = await fetch_discovery_files(
         response.url,
         robots_map=robots_map,
@@ -337,7 +338,7 @@ async def _collect_analysis_sections(
         "hreflang": hreflang_rows,
         "ai_crawl": _ai_crawl_matrix(robots_rules, meta_robots, response.url),
         "serp": serp_snippet,
-        "serp_audit": _title_audit(serp_snippet["title"], header_rows),
+        "serp_audit": _title_audit(_page_title(soup), header_rows),
         "keywords": _extract_keywords(soup, plain_text),
         "content_quality": extract_content_quality(soup),
         "social": await _extract_social_cards(
@@ -581,8 +582,7 @@ def _collect_topic_embeddings(soup: BeautifulSoup, crawl_options: CrawlOptions) 
         return {}
     from .embeddings import topic_coherence
 
-    title_tag = soup.title
-    title = (title_tag.string or "").strip() if title_tag else ""
+    title = _page_title(soup)
     if not title:
         h1 = soup.find("h1")
         title = h1.get_text(strip=True) if h1 else ""
@@ -806,19 +806,15 @@ async def analyse_images(
                 _image_info(sess, url, timeout, crawl_http._request_headers(opts, origin=base, target=url))
                 for url in urls
             ]
-            out = await asyncio.gather(*coros, return_exceptions=True)
+            measured = await asyncio.gather(*coros)
 
-    result: list[list[str]] = []
-    for o in out:
-        if isinstance(o, Exception):
-            msg = str(o)
-            url = msg.split(" ", 1)[0] if "http" in msg else "Errore"
-            result.append([url, "", "", "", "-", ""])
-        else:
-            url, w, h, size_b, ctype, cache = cast(tuple[str, int, int, int, str, str], o)
-            result.append([url, str(w), str(h), _hr_size(size_b), ctype, cache or ""])
+    return [_image_row(*info) for info in measured]
 
-    return result
+
+def _image_row(url: str, width: int, height: int, size: int, mime: str, cache: str) -> list[str]:
+    if mime.startswith(LOAD_FAILURE_PREFIX):
+        return [url, "", "", "", mime, ""]
+    return [url, str(width), str(height), _hr_size(size), mime, cache]
 
 
 __all__ = [
@@ -830,7 +826,6 @@ __all__ = [
     "_extract_headers",
     "_extract_images",
     "_extract_links",
-    "_serp_preview",
     "_make_serp_snippet",
     "_title_audit",
     "_extract_keywords",

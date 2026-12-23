@@ -358,7 +358,7 @@ def test_site_crawl_table_uses_crawler_overview_columns() -> None:
                 [
                     "https://example.com/missing",
                     "Missing",
-                    "Interno",
+                    "Internal",
                     "follow",
                     "404",
                     "Client error",

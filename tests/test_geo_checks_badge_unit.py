@@ -164,8 +164,8 @@ def test_unmeasured_row_shows_info_status_and_score_is_unchanged(qtbot) -> None:
     tab.update(mapping)
     model = tab.view.model()
     statuses = [model.index(r, 2).data() for r in range(model.rowCount())]
-    assert statuses == ["Info", "Good"]
-    assert model.index(0, 2).data(role=QtCore.Qt.ItemDataRole.BackgroundRole) is None
+    assert statuses == ["Good", "Info"]
+    assert model.index(1, 2).data(role=QtCore.Qt.ItemDataRole.BackgroundRole) is None
     assert "100 / 100" in tab._geo_score.text()
     assert "Strong" in tab._summary.text()
 

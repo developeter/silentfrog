@@ -18,6 +18,7 @@ from aiohttp import ClientSession, ClientTimeout  # type: ignore[import]  # aioh
 from .crawl_constants import _ACCEPT_DEFAULT, _ACCEPT_LANGUAGE_DEFAULT
 from .crawl_options import CrawlOptions
 from .http_client import fetch_text
+from .image_diagnostics import LOAD_FAILURE_PREFIX
 from .robots_simulator import RobotsRules, parse_robots
 from .transport import allow_private_network, insecure_tls, open_crawl_session
 
@@ -135,10 +136,13 @@ async def _image_info(
     url: str,
     timeout: int,
     headers: dict[str, str] | None = None,
-):
+) -> tuple[str, int, int, int, str, str]:
     try:
         async with session.get(url, timeout=ClientTimeout(total=timeout), headers=headers) as r:
             raw = await r.read()
+
+        if r.status >= 400:
+            return url, 0, 0, 0, f"{LOAD_FAILURE_PREFIX}HTTP {r.status}", ""
 
         size_b = len(raw)
         content_type = (r.headers.get("Content-Type") or "").split(";", 1)[0].lower()
@@ -157,7 +161,7 @@ async def _image_info(
 
         return url, w, h, size_b, content_type or "-", cache_hint
     except Exception:
-        return "Errore", 0, 0, 0, "-", ""
+        return url, 0, 0, 0, f"{LOAD_FAILURE_PREFIX}no response", ""
 
 
 def _cache_hint(headers: Any) -> str:
