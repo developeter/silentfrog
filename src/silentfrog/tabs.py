@@ -1373,7 +1373,7 @@ class SchemaTab(QtWidgets.QTextEdit):
             blocks = [{"@raw": raw, "_extracted_via": "json-ld-raw"} for raw in report.fallback_raw]
         if not blocks:
             self._state = None
-            self.setHtml("<span style='color:#c62828;font-weight:bold'>Structured data not found</span>")
+            self.setHtml("Structured data not found")
             return
 
         summary = report.summary
@@ -1494,13 +1494,13 @@ class SchemaTab(QtWidgets.QTextEdit):
             self._is_rendering = False
 
     @staticmethod
-    def _render_eligibility(rows: list[Any], theme: dict[str, str]) -> str:
+    def _render_eligibility(all_rows: list[Any], theme: dict[str, str]) -> str:
+        rows = [row for row in all_rows if getattr(row, "detected", False)]
         if not rows:
             return ""
         status_colors = {
             "eligible": theme["ok"],
             "incomplete": theme["warn"],
-            "not detected": theme["foreground"],
         }
         header = (
             "<div style='margin-top:10px;font-weight:bold'>Eligibility summary</div>"
@@ -1520,9 +1520,8 @@ class SchemaTab(QtWidgets.QTextEdit):
         for row in rows:
             status = str(getattr(row, "eligibility", "")).strip()
             status_color = status_colors.get(status.lower(), theme["foreground"])
-            detected = "Yes" if getattr(row, "detected", False) else "No"
             count = int(getattr(row, "count", 0) or 0)
-            detected_text = detected if count <= 1 else f"{detected} ({count} blocks)"
+            detected_text = "Yes" if count <= 1 else f"Yes ({count} blocks)"
             missing_fields = getattr(row, "missing_fields", []) or []
             warnings = getattr(row, "warnings", []) or []
             body.append(

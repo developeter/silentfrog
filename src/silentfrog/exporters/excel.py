@@ -953,6 +953,7 @@ def _write_structured_eligibility_sheet(workbook, formats: _Formats, payload: Cr
             "; ".join(item.warnings) or "-",
         ]
         for item in payload.schema.eligibility
+        if item.detected
     ] or [["-", "No", "Not detected", "-", "-"]]
 
     def _formatter(row_idx: int, col_idx: int, _value: str):

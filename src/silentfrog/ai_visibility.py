@@ -91,6 +91,11 @@ _RICH_SCHEMA_TYPES = {
     "breadcrumblist",
     "howto",
     "website",
+    "recipe",
+    "event",
+    "videoobject",
+    "jobposting",
+    "softwareapplication",
 }
 _AI_VISIBILITY_SUMMARY_TOOLTIP = (
     "AI Visibility combines five signals: Access, Topic clarity, Answerability, Citation readiness, "
@@ -146,7 +151,7 @@ _AI_VISIBILITY_CHECK_TOOLTIPS = {
     ),
     "citation_schema": (
         "Checks whether supported structured data helps machines interpret the page and its main entity.\n\n"
-        "Best practice: provide valid Organization, Article, Product, FAQ, or Breadcrumb schema when relevant.\n\n"
+        "Best practice: provide valid Organization, Article, Product, or Breadcrumb schema when relevant.\n\n"
         "Breadcrumb note: BreadcrumbList is a Google rich-result type (Google Search Central) — valid "
         "breadcrumb markup is eligible for the breadcrumb rich result."
     ),
@@ -663,15 +668,14 @@ def _first_h1(header_rows: list[list[str]]) -> str:
     return next((row[1].strip() for row in header_rows if len(row) > 1 and row[0].strip().lower() == "h1"), "")
 
 
-def _schema_type_sets(schema: StructuredDataPayload) -> tuple[set[str], set[str], set[str]]:
-    all_types = {entry.schema_type.casefold() for entry in schema.eligibility if entry.schema_type}
+def _schema_type_sets(schema: StructuredDataPayload) -> tuple[set[str], set[str]]:
     eligible = {
         entry.schema_type.casefold()
         for entry in schema.eligibility
         if entry.schema_type and entry.eligibility.casefold() == "eligible"
     }
     detected = {entry.schema_type.casefold() for entry in schema.eligibility if entry.schema_type and entry.detected}
-    return all_types, eligible, detected
+    return eligible, detected
 
 
 def _check(
@@ -820,7 +824,7 @@ def _build_citation_checks(
     redirect: RedirectInfo,
     meta_robots: str,
 ) -> list[AiVisibilityCheck]:
-    all_types, eligible_types, detected_types = _schema_type_sets(schema)
+    eligible_types, detected_types = _schema_type_sets(schema)
     schema_status = "good" if eligible_types & _RICH_SCHEMA_TYPES else "warning"
     schema_status = (
         "critical" if detected_types & _RICH_SCHEMA_TYPES and not eligible_types & _RICH_SCHEMA_TYPES else schema_status
@@ -831,10 +835,10 @@ def _build_citation_checks(
         schema_status,
         "Eligible schema: {eligible}; Detected schema: {detected}; Summary errors: {errors}.".format(
             eligible=", ".join(sorted(eligible_types)) or "-",
-            detected=", ".join(sorted(detected_types or all_types)) or "-",
+            detected=", ".join(sorted(detected_types)) or "-",
             errors=", ".join(schema.summary.errors[:3]) or "-",
         ),
-        "Add or complete supported schema such as Organization, Article, Product, FAQ, or Breadcrumb.",
+        "Add or complete supported schema such as Organization, Article, Product, or Breadcrumb.",
         "citation_schema",
     )
     social_cards = (social.open_graph, social.twitter)
@@ -895,7 +899,7 @@ def _build_entity_checks(
         "Keep the main page title, H1, and social titles focused on the same entity or topic wording.",
         "entity_naming",
     )
-    all_types, eligible_types, detected_types = _schema_type_sets(schema)
+    eligible_types, detected_types = _schema_type_sets(schema)
     entity_support = detected_types & _ENTITY_SCHEMA_TYPES
     entity_status = "good" if entity_support else "warning"
     entity_status = "good" if eligible_types & _ENTITY_SCHEMA_TYPES else entity_status

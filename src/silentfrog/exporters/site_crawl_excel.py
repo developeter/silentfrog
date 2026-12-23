@@ -481,7 +481,7 @@ def _structured_eligibility_headers() -> list[str]:
 def _structured_eligibility_rows(rows: _PayloadRows) -> list[list[object]]:
     output: list[list[object]] = []
     for url, payload in rows:
-        output.extend(_eligibility_row(url, item) for item in payload.schema.eligibility)
+        output.extend(_eligibility_row(url, item) for item in payload.schema.eligibility if item.detected)
     return output
 
 

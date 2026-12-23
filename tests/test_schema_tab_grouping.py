@@ -39,6 +39,15 @@ def test_schema_tab_labels_nested_with_parent(qtbot) -> None:
     assert "in LocalBusiness" in html
 
 
+def test_eligibility_table_lists_only_types_on_the_page(qtbot) -> None:
+    tab = SchemaTab()
+    qtbot.addWidget(tab)
+    tab.update(_extract_schema_all(_HTML, "https://e.com/p"))
+    text = tab.toPlainText()
+    assert "BreadcrumbList" in text
+    assert "JobPosting" not in text and "Not detected" not in text
+
+
 def test_schema_block_models_carry_roles(qtbot) -> None:
     tab = SchemaTab()
     qtbot.addWidget(tab)

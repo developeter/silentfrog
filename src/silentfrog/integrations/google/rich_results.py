@@ -85,8 +85,9 @@ def _classify_row(row: Any, eligible: list[str], ineligible: list[str], warnings
     bucket = {_ELIGIBLE: eligible, _INCOMPLETE: ineligible}.get(str(row.get("eligibility", "")))
     if bucket is None:  # "Not detected" — ignored
         return
-    bucket.append(str(row.get("type", "")))
-    warnings.extend(str(item) for item in row.get("warnings", []) if str(item).strip())
+    rich_type = str(row.get("type", ""))
+    bucket.append(rich_type)
+    warnings.extend(f"{rich_type}: {defect}" for defect in _str_tuple(row.get("missing_fields")))
 
 
 def derive_from_schema(schema_payload: Any) -> RichResultsReport:

@@ -39,7 +39,7 @@ VENV_REQUIRED_IMPORTS = (
     "httpx",
     "bs4",  # beautifulsoup4
     "lxml",
-    "html5lib",
+    "w3lib",
     "tldextract",
     "xlsxwriter",
     "aiohttp",

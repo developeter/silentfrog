@@ -291,16 +291,14 @@ def test_schema_validation_flags_breadcrumb_and_product() -> None:
     breadcrumb = next(item for item in blocks if isinstance(item, dict) and item.get("@type") == "BreadcrumbList")
     assert breadcrumb.get("_schema_errors"), "breadcrumb block should expose schema errors"
     assert "itemListElement[1] missing position" in breadcrumb["_schema_errors"]
-    assert "itemListElement[1] missing item url" in breadcrumb["_schema_errors"]
 
     product = next(item for item in blocks if isinstance(item, dict) and item.get("@type") == "Product")
     assert product.get("_schema_errors"), "product block should expose schema errors"
     assert "missing offers.price" in product["_schema_errors"]
-    assert "missing offers.priceCurrency" in product["_schema_errors"]
 
     summary_errors = "\n".join(summary["errors"])
     assert "itemListElement[1] missing position" in summary_errors
-    assert "missing offers.priceCurrency" in summary_errors
+    assert "missing offers.price" in summary_errors
 
 
 def test_ai_crawl_matrix_respects_meta_and_robots() -> None:

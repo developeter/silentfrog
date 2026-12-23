@@ -17,8 +17,8 @@ def test_derive_from_schema_buckets_rows() -> None:
     report = derive_from_schema(
         _schema(
             [
-                {"type": "Product", "eligibility": "Eligible", "warnings": []},
-                {"type": "BreadcrumbList", "eligibility": "Incomplete", "warnings": ["1 block needs fixes"]},
+                {"type": "Product", "eligibility": "Eligible", "warnings": ["Recommended: image"]},
+                {"type": "BreadcrumbList", "eligibility": "Incomplete", "missing_fields": ["missing itemListElement"]},
                 {"type": "Article", "eligibility": "Not detected", "warnings": []},
             ]
         )
@@ -29,7 +29,8 @@ def test_derive_from_schema_buckets_rows() -> None:
     assert "BreadcrumbList" in report.ineligible_types
     assert "Article" not in report.eligible_types
     assert "Article" not in report.ineligible_types
-    assert report.warnings
+    # Suggestions do not threaten eligibility, so only real defects are counted.
+    assert report.warnings == ("BreadcrumbList: missing itemListElement",)
 
 
 def test_derive_from_schema_empty_is_unmeasured() -> None:

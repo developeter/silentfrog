@@ -543,6 +543,7 @@ def _schema_lines(schema: Any) -> list[str]:
     rows = [
         [e.schema_type, "Yes" if e.detected else "No", e.eligibility, _join(e.missing_fields)]
         for e in schema.eligibility
+        if e.detected
     ]
     eligibility_headers = ["Type", "Detected", "Eligibility", "Missing fields"]
     lines.extend(_titled_table("Rich-result eligibility", eligibility_headers, rows, "- None found."))

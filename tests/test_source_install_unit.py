@@ -128,8 +128,7 @@ def test_install_plan_targets_local_venv(tmp_path: Path) -> None:
     assert plan[1][:5] == [str(tmp_path / ".venv" / "bin" / "python"), "-m", "pip", "install", "--upgrade"]
     assert "poetry-core" in plan[1]
     # v1.1: switched from `--only-binary=:all:` (which broke on
-    # extruct's pure-Python transitive deps like jstyleson that have
-    # no wheels) to `--prefer-binary` + a targeted `--only-binary=`
+    # pure-Python transitive deps that have no wheels) to `--prefer-binary` + a targeted `--only-binary=`
     # allowlist for the heavy desktop deps. See tools/source_install.py.
     assert "--prefer-binary" in plan[2]
     targeted_only_binary = [arg for arg in plan[2] if arg.startswith("--only-binary=")]

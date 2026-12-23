@@ -258,9 +258,8 @@ def install_plan(
             "--upgrade",
             # Prefer wheels for heavy desktop deps (PyQt / numpy / lxml /
             # Pillow) but allow source builds for pure-Python transitive
-            # deps that don't ship wheels (jstyleson + friends, pulled in
-            # by extruct from M0 onward). `--only-binary=:all:` aborted
-            # the entire install on those, blocking CI across the matrix.
+            # deps that don't ship wheels: `--only-binary=:all:` aborts
+            # the entire install on the first one.
             "--prefer-binary",
             # Belt-and-braces: heavy compiled deps must stay wheel-only.
             "--only-binary=pyside6,qtpy,numpy,pandas,lxml,pillow,aiohttp",
@@ -803,7 +802,7 @@ def _run(command: Iterable[str], cwd: Path) -> None:
 def _is_dependency_wheel_preflight(command: list[str]) -> bool:
     # Matches both the legacy `--only-binary=:all:` form and the v1.1
     # `--prefer-binary` + targeted `--only-binary=<heavy-deps>` form
-    # introduced after extruct's pure-Python transitives broke CI.
+    # introduced after a wheel-less pure-Python transitive broke CI.
     return "--prefer-binary" in command or "--only-binary=:all:" in command
 
 
