@@ -39,6 +39,7 @@ def _asset_url(name: str) -> str:
 # shows through, so one pair of files reads correctly in both themes.
 _ARROW_DOWN_URL = _asset_url("down-arrow.svg")
 _ARROW_DOWN_DISABLED_URL = _asset_url("down-arrow-disabled.svg")
+_CHECK_URL = _asset_url("check.svg")
 
 
 # `QTabWidget::tab-bar { left: 0px }` anchors the QTabBar to the left
@@ -76,6 +77,7 @@ _DARK_TOKENS = {
     "selection": "rgba(46, 204, 113, 0.22)",
     "arrow_down": _ARROW_DOWN_URL,
     "arrow_down_disabled": _ARROW_DOWN_DISABLED_URL,
+    "check": _CHECK_URL,
 }
 
 _LIGHT_TOKENS = {
@@ -92,6 +94,7 @@ _LIGHT_TOKENS = {
     "selection": "rgba(15, 157, 88, 0.18)",
     "arrow_down": _ARROW_DOWN_URL,
     "arrow_down_disabled": _ARROW_DOWN_DISABLED_URL,
+    "check": _CHECK_URL,
 }
 
 _QSS_TEMPLATE = string.Template("""
@@ -131,6 +134,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border: 1px solid $accent;
 }
+QComboBox QLineEdit { border: none; padding: 0; background: transparent; }
 QComboBox::drop-down { border: none; width: 22px; }
 QComboBox::down-arrow { image: url($arrow_down); width: 10px; height: 6px; margin-right: 8px; }
 QComboBox::down-arrow:disabled { image: url($arrow_down_disabled); }
@@ -151,7 +155,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QCheckBox          { spacing: 8px; padding: 2px; }
 QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid $border_strong;
                        border-radius: 4px; background: $bg1; }
-QCheckBox::indicator:checked { background: $accent; border-color: $accent; }
+QCheckBox::indicator:checked { background: $accent; border-color: $accent; image: url($check); }
 QCheckBox::indicator:disabled { background: $bg0; border-color: $border; }
 /* Must follow :disabled — equal specificity, so the later rule wins. Without
    it a checked box that is merely disabled paints exactly like an unchecked

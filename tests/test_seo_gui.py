@@ -572,14 +572,14 @@ def test_seo_window_groups_tabs_into_buckets(qtbot):
         "Performance",
         "SERP",
         "Accessibility",
-        "Tech & extraction",
+        "Tech && extraction",
     ]
     leaves = [
         win.tabs.widget(i).tabText(j) for i in range(1, win.tabs.count()) for j in range(win.tabs.widget(i).count())
     ]
     assert sorted(leaves) == sorted(expected_leaves)
     for label in expected_leaves:
-        assert win._bucketed.contains(label)
+        assert win._bucketed.contains(label.replace("&&", "&"))
     assert win._bucketed.contains("Recap")
 
 

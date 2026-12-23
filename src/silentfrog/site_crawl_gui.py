@@ -4,6 +4,8 @@ import csv
 import logging
 import threading
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -41,6 +43,7 @@ from .exporters import (
     export_llms_txt,
     export_site_crawl_html,
     export_site_crawl_report,
+    export_sitemap_xml,
     write_llm_export,
 )
 from .redirect_mapping import PageRef, RedirectMap, build_redirect_map, select_migration_candidates
@@ -125,9 +128,19 @@ _SORT_COLUMN_BY_INDEX = {
 }
 
 
+_FULL_EXPORT_NOTE = (
+    "Always exports the full crawl — the search/status/indexability filters above only "
+    "narrow what's shown on screen, not what's exported."
+)
+
+
+_ANY_STATUS = "All statuses"
+_ANY_VERDICT = "All indexability"
+
+
 def _sql_filter_value(value: str) -> str:
-    """The status/indexability combos use 'All' as the no-filter sentinel."""
-    return "" if value == "All" else value
+    """SQL side of a combo choice: the "All ..." entries mean no filter."""
+    return "" if value in (_ANY_STATUS, _ANY_VERDICT) else value
 
 
 class _CrawlTableBase(QtCore.QAbstractTableModel):
@@ -321,8 +334,8 @@ class SiteCrawlFilterProxy(QtCore.QSortFilterProxyModel):
     def __init__(self, parent: QtCore.QObject | None = None) -> None:
         super().__init__(parent)
         self._search = ""
-        self._status = "All"
-        self._indexability = "All"
+        self._status = _ANY_STATUS
+        self._indexability = _ANY_VERDICT
         self._filter_revision = 0
 
     def set_search(self, text: str) -> None:
@@ -349,10 +362,10 @@ class SiteCrawlFilterProxy(QtCore.QSortFilterProxyModel):
         return self._search in haystack
 
     def _matches_status(self, result: SiteCrawlResult) -> bool:
-        return self._status == "All" or result.status == self._status
+        return self._status == _ANY_STATUS or result.status == self._status
 
     def _matches_indexability(self, result: SiteCrawlResult) -> bool:
-        return self._indexability == "All" or result.indexability == self._indexability
+        return self._indexability == _ANY_VERDICT or result.indexability == self._indexability
 
     def _set_filter_value(self, attribute: str, value: str) -> None:
         if getattr(self, attribute) == value:
@@ -450,20 +463,39 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         page = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(page)
         layout.addLayout(self._build_status_row())
-        self.recap_widget = AuditRecapWidget("Site Crawl recap")
-        self.recap_widget.issueActivated.connect(self._focus_recap_issue)
-        layout.addWidget(self.recap_widget)
-        layout.addWidget(self._build_charts_strip())
-        layout.addWidget(self._build_history_label())
-        layout.addLayout(self._build_filter_row())
-        layout.addWidget(self._build_table(), 1)
+        # Separate tabs: stacked in one column, recap and charts left the page
+        # table no visible rows on a laptop screen.
+        self._overview_tab = self._build_overview_tab()
+        self._pages_tab = self._build_pages_tab()
+        self.results_tabs = QtWidgets.QTabWidget()
+        self.results_tabs.addTab(self._overview_tab, "Overview")
+        self.results_tabs.addTab(self._pages_tab, "Pages")
+        layout.addWidget(self.results_tabs, 1)
         layout.addLayout(self._build_result_actions())
         layout.addWidget(self._build_progress())
         return page
 
+    def _build_overview_tab(self) -> QtWidgets.QWidget:
+        tab = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(tab)
+        self.recap_widget = AuditRecapWidget("Site Crawl recap")
+        self.recap_widget.issueActivated.connect(self._focus_recap_issue)
+        layout.addWidget(self.recap_widget, 1)
+        layout.addWidget(self._build_charts_strip())
+        layout.addWidget(self._build_history_label())
+        return tab
+
+    def _build_pages_tab(self) -> QtWidgets.QWidget:
+        tab = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(tab)
+        layout.addLayout(self._build_filter_row())
+        layout.addWidget(self._build_table(), 1)
+        return tab
+
     def _build_status_row(self) -> QtWidgets.QHBoxLayout:
         row = QtWidgets.QHBoxLayout()
         self.lbl_discovery = QtWidgets.QLabel("Ready")
+        self.lbl_discovery.setWordWrap(True)
         self.lbl_eta = QtWidgets.QLabel("ETA: -")
         self.lbl_eta.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.lbl_discovery, 1)
@@ -511,7 +543,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self._score_chart = make_distribution_chart("GEO score")
         for chart in (self._status_chart, self._indexability_chart, self._score_chart):
             row.addWidget(chart)
-        strip.setMaximumHeight(200)
+        strip.setFixedHeight(170)
         # V19-A3 (6a): stay hidden until a completed crawl populates the charts, so
         # the empty "No data yet." boxes never sit on screen during discovery.
         strip.setVisible(False)
@@ -543,8 +575,8 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         so "All" is the only choice left) -- keeping "All" first and the
         current selection if it is still one of the choices."""
         current = self.status_filter.currentText()
-        choices = ["All", *sorted(distribution)]
-        resolved = current if current in choices else "All"
+        choices = [_ANY_STATUS, *sorted(distribution)]
+        resolved = current if current in choices else _ANY_STATUS
         self.status_filter.blockSignals(True)
         self.status_filter.clear()
         self.status_filter.addItems(choices)
@@ -588,7 +620,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         form.addRow("Crawl mode", self.crawl_mode_combo)
         form.addRow("Max depth", self.depth_spin)
         form.addRow("Max URLs", self.limit_spin)
-        form.addRow("Politeness (ms/host)", self.politeness_spin)
+        form.addRow("Delay between pages (ms)", self.politeness_spin)
         form.addRow("", self.respect_robots_check)
         form.addRow("", self.follow_subdomains_check)
         return form
@@ -628,7 +660,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self.search_edit = QtWidgets.QLineEdit()
         self.search_edit.setPlaceholderText("Filter URL or title")
         self.status_filter = QtWidgets.QComboBox()
-        statuses = ["All", "200", "301", "302", "403", "404", "429", "error", "skipped"]
+        statuses = [_ANY_STATUS, "200", "301", "302", "403", "404", "429", "error", "skipped"]
         self.status_filter.addItems(statuses)
         # Mirrors the combo's items so _offer_status_filter_item can reject an
         # already-listed status in O(1) per crawled row (see below).
@@ -636,7 +668,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self.indexability_filter = QtWidgets.QComboBox()
         self.indexability_filter.addItems(
             [
-                "All",
+                _ANY_VERDICT,
                 "Indexable",
                 "Indexable with warnings",
                 "Not indexable",
@@ -660,6 +692,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self.proxy.setSortCaseSensitivity(QtCore.Qt.CaseSensitivity.CaseInsensitive)
         self.table = QtWidgets.QTableView()
         self.table.setModel(self.proxy)
+        self.table.horizontalHeader().setSortIndicator(-1, QtCore.Qt.SortOrder.AscendingOrder)  # crawl order
         self.table.setSortingEnabled(True)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
@@ -673,8 +706,8 @@ class SiteCrawlWindow(QtWidgets.QWidget):
     def _configure_table_header(self) -> None:
         header = self.table.horizontalHeader()
         header.setStretchLastSection(True)
-        for column, width in _site_crawl_table_widths().items():
-            self.table.setColumnWidth(column, width)
+        for name, width in _TABLE_COLUMN_WIDTHS.items():
+            self.table.setColumnWidth(SITE_CRAWL_TABLE_HEADERS.index(name), width)
 
     def _build_setup_actions(self) -> QtWidgets.QHBoxLayout:
         row = QtWidgets.QHBoxLayout()
@@ -695,69 +728,84 @@ class SiteCrawlWindow(QtWidgets.QWidget):
     def _build_result_actions(self) -> QtWidgets.QHBoxLayout:
         row = QtWidgets.QHBoxLayout()
         self.btn_stop = QtWidgets.QPushButton("Stop")
-        self.btn_export = QtWidgets.QPushButton("Export Excel")
-        self.btn_html_report = QtWidgets.QPushButton("Export HTML report")
-        self.btn_html_report.setToolTip(
-            "Write a single self-contained HTML file — executive summary, prioritised "
-            "actions, GEO Score distribution, worst pages, and health trend — ready to "
-            "email a client or print to PDF. Always exports the full crawl — the search/"
-            "status/indexability filters above only narrow what's shown on screen, not "
-            "what's exported."
-        )
-        self.btn_export_ai = QtWidgets.QPushButton("Export for AI analysis")
-        self.btn_export_ai.setToolTip(
-            "Write a Markdown + JSON bundle you can paste into a Claude chat for a "
-            "prioritised fix list. Compact by default (worst pages + recurring issues). "
-            "Always exports the full crawl — the search/status/indexability filters above "
-            "only narrow what's shown on screen, not what's exported."
-        )
-        self.btn_llms_txt = QtWidgets.QPushButton("Generate llms.txt")
-        self.btn_llms_txt.setToolTip(
-            "Propose an llms.txt (llmstxt.org shape) from this crawl: a title, a summary, and "
-            "H2 sections of links to the indexable pages that were actually crawled. Review "
-            "before publishing — this is a starting draft, not a validated policy file. Always "
-            "exports the full crawl — the search/status/indexability filters above only narrow "
-            "what's shown on screen, not what's exported."
-        )
-        self.btn_diff = QtWidgets.QPushButton("Compare with previous")
-        self.btn_diff.setToolTip(
-            "Diff this crawl against the previous one in this session: new / removed URLs, "
-            "status changes, and GEO Score regressions / improvements."
-        )
-        self.btn_redirect_map = QtWidgets.QPushButton("Map redirects")
-        self.btn_redirect_map.setToolTip(
-            "Site migration helper: suggest old→new URL redirects by matching pages that vanished "
-            "or went 404/410 since the previous crawl against this crawl's indexable pages (topic-"
-            "embedding similarity when both sides have one, text match otherwise). Feeds the "
-            "Redirect checker via a CSV export."
-        )
-        self.btn_graph = QtWidgets.QPushButton("Link graph")
-        self.btn_graph.setToolTip(
-            "Visualise the crawl tree: nodes coloured by GEO Score, edges from the page that "
-            "first linked to each URL. Orphan pages (reached via sitemap, not internal links) "
-            "are listed."
-        )
-        self.btn_cluster_map = QtWidgets.QPushButton("Topic map")
-        self.btn_cluster_map.setToolTip(
-            "Visualise pages as a content-cluster scatter: dots are pages, colour is topic cluster, "
-            'position comes from their stored topic-embedding vectors. Needs the opt-in "Topic '
-            'embeddings (local model)" crawl setting (silentfrog[embeddings]).'
-        )
         self.btn_history = QtWidgets.QPushButton("View past scans")
         self.btn_new_crawl = QtWidgets.QPushButton("New crawl")
         row.addWidget(self.btn_stop)
-        row.addWidget(self.btn_export)
-        row.addWidget(self.btn_html_report)
-        row.addWidget(self.btn_export_ai)
-        row.addWidget(self.btn_llms_txt)
-        row.addWidget(self.btn_diff)
-        row.addWidget(self.btn_redirect_map)
-        row.addWidget(self.btn_graph)
-        row.addWidget(self.btn_cluster_map)
+        row.addWidget(_menu_button("Export", self._build_export_menu()))
+        row.addWidget(_menu_button("Explore", self._build_explore_menu()))
         row.addWidget(self.btn_history)
         row.addWidget(self.btn_new_crawl)
         row.addStretch()
         return row
+
+    def _build_export_menu(self) -> QtWidgets.QMenu:
+        menu = QtWidgets.QMenu(self)
+        self.act_export = _add_action(
+            menu,
+            "Export Excel",
+            f"Export the current Site Crawl results to an Excel workbook. {_FULL_EXPORT_NOTE}",
+        )
+        self.act_html_report = _add_action(
+            menu,
+            "Export HTML report",
+            "Write a single self-contained HTML file — executive summary, prioritised "
+            "actions, GEO Score distribution, worst pages, and health trend — ready to "
+            f"email a client or print to PDF. {_FULL_EXPORT_NOTE}",
+        )
+        self.act_export_ai = _add_action(
+            menu,
+            "Export for AI analysis",
+            "Write a Markdown + JSON bundle you can paste into a Claude chat for a "
+            f"prioritised fix list. {_FULL_EXPORT_NOTE}",
+        )
+        menu.addSeparator()
+        self.act_sitemap = _add_action(
+            menu,
+            "Generate sitemap.xml",
+            "Write an XML sitemap of the indexable pages this crawl found, leaving out "
+            f"redirects, errors, noindex and canonicalised URLs. {_FULL_EXPORT_NOTE}",
+        )
+        self.act_llms_txt = _add_action(
+            menu,
+            "Generate llms.txt",
+            "Propose an llms.txt (llmstxt.org shape) from this crawl: a title, a summary, and "
+            "H2 sections of links to the indexable pages that were actually crawled. Review "
+            f"before publishing — this is a starting draft, not a validated policy file. {_FULL_EXPORT_NOTE}",
+        )
+        return menu
+
+    def _build_explore_menu(self) -> QtWidgets.QMenu:
+        menu = QtWidgets.QMenu(self)
+        self.act_diff = _add_action(
+            menu,
+            "Compare with previous",
+            "Diff this crawl against the previous one in this session: new / removed URLs, "
+            "status changes, and GEO Score regressions / improvements.",
+        )
+        self.act_redirect_map = _add_action(
+            menu,
+            "Map redirects",
+            "Site migration helper: suggest old→new URL redirects by matching pages that vanished "
+            "or went 404/410 since the previous crawl against this crawl's indexable pages (topic-"
+            "embedding similarity when both sides have one, text match otherwise). Feeds the "
+            "Redirect checker via a CSV export.",
+        )
+        menu.addSeparator()
+        self.act_graph = _add_action(
+            menu,
+            "Link graph",
+            "Visualise the crawl tree: nodes coloured by GEO Score, edges from the page that "
+            "first linked to each URL. Orphan pages (reached via sitemap, not internal links) "
+            "are listed.",
+        )
+        self.act_cluster_map = _add_action(
+            menu,
+            "Topic map",
+            "Visualise pages as a content-cluster scatter: dots are pages, colour is topic cluster, "
+            'position comes from their stored topic-embedding vectors. Needs the opt-in "Topic '
+            'embeddings (local model)" crawl setting (silentfrog[embeddings]).',
+        )
+        return menu
 
     def _build_progress(self) -> QtWidgets.QProgressBar:
         self.progress = QtWidgets.QProgressBar()
@@ -771,14 +819,15 @@ class SiteCrawlWindow(QtWidgets.QWidget):
     def _connect_signals(self) -> None:
         self.btn_start.clicked.connect(self._start_crawl)
         self.btn_stop.clicked.connect(self._stop_crawl)
-        self.btn_export.clicked.connect(self._export_excel)
-        self.btn_html_report.clicked.connect(self._export_html_report)
-        self.btn_export_ai.clicked.connect(self._export_ai)
-        self.btn_llms_txt.clicked.connect(self._export_llms_txt)
-        self.btn_diff.clicked.connect(self._show_diff)
-        self.btn_redirect_map.clicked.connect(self._show_redirect_map)
-        self.btn_graph.clicked.connect(self._show_graph)
-        self.btn_cluster_map.clicked.connect(self._show_cluster_map)
+        self.act_export.triggered.connect(self._export_excel)
+        self.act_html_report.triggered.connect(self._export_html_report)
+        self.act_export_ai.triggered.connect(self._export_ai)
+        self.act_llms_txt.triggered.connect(self._export_llms_txt)
+        self.act_sitemap.triggered.connect(self._export_sitemap)
+        self.act_diff.triggered.connect(self._show_diff)
+        self.act_redirect_map.triggered.connect(self._show_redirect_map)
+        self.act_graph.triggered.connect(self._show_graph)
+        self.act_cluster_map.triggered.connect(self._show_cluster_map)
         self.btn_new_crawl.clicked.connect(self._show_setup)
         self.btn_history.clicked.connect(self._open_history_browser)
         self.btn_history_setup.clicked.connect(self._open_history_browser)
@@ -793,14 +842,15 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self.stack.setCurrentIndex(_SETUP_PAGE)
         self.btn_stop.setEnabled(False)
         self.btn_stop.setVisible(False)
-        self.btn_export.setEnabled(False)
-        self.btn_html_report.setEnabled(False)
-        self.btn_export_ai.setEnabled(False)
-        self.btn_llms_txt.setEnabled(False)
-        self.btn_diff.setEnabled(False)
-        self.btn_redirect_map.setEnabled(False)
-        self.btn_graph.setEnabled(False)
-        self.btn_cluster_map.setEnabled(False)
+        self.act_export.setEnabled(False)
+        self.act_html_report.setEnabled(False)
+        self.act_export_ai.setEnabled(False)
+        self.act_llms_txt.setEnabled(False)
+        self.act_sitemap.setEnabled(False)
+        self.act_diff.setEnabled(False)
+        self.act_redirect_map.setEnabled(False)
+        self.act_graph.setEnabled(False)
+        self.act_cluster_map.setEnabled(False)
         self.btn_new_crawl.setEnabled(False)
         self.recap_widget.reset("Start a crawl to build the site action recap.")
         self.lbl_history.setText("History: no completed crawl yet.")
@@ -812,6 +862,9 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self.sitemap_url.setToolTip(
             "Optional. Leave empty to detect sitemaps from robots.txt and common sitemap paths."
         )
+        self.include_text.setPlaceholderText("Optional, one per line: /blog/")
+        self.exclude_text.setPlaceholderText("Optional, one per line: /cart/ or ?sort=")
+        self.url_list.setPlaceholderText("Optional: crawl exactly these URLs, one per line")
         self.include_text.setToolTip("Optional path prefixes to include, one per line. Example: /design/")
         self.exclude_text.setToolTip("Optional URL fragments or path prefixes to exclude, one per line.")
         self.url_list.setToolTip("Optional explicit URLs to crawl, one per line. This bypasses sitemap discovery.")
@@ -820,11 +873,6 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self.btn_settings.setToolTip("Open crawl speed, headers, cookies, and robots settings.")
         self.btn_history_setup.setToolTip("Open saved local Site Crawl runs and compare past scans.")
         self.btn_stop.setToolTip("Request cancellation. Active requests finish before the crawl fully stops.")
-        self.btn_export.setToolTip(
-            "Export the current Site Crawl results to an Excel workbook. Always exports the "
-            "full crawl — the search/status/indexability filters above only narrow what's "
-            "shown on screen, not what's exported."
-        )
         self.btn_history.setToolTip("Open saved local Site Crawl runs and compare past scans.")
         self.btn_new_crawl.setToolTip("Return to setup for another Site Crawl run.")
 
@@ -914,6 +962,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self.lbl_run_settings.setText(f"Settings: {self._run_settings_summary}")
         self._reset_eta_tracking()
         self._show_results()
+        self.results_tabs.setCurrentWidget(self._pages_tab)  # rows arrive live; the recap comes at the end
         self.lbl_discovery.setText("Discovering URLs from sitemap sources...")
         self.lbl_eta.setText("ETA: waiting for URL discovery")
         self.progress.setValue(0)
@@ -1081,6 +1130,7 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         self._update_recap_from_report(report)
         self._update_charts(report)
         self._update_history_from_report(report)
+        self.results_tabs.setCurrentWidget(self._overview_tab)
         summary = self._report_summary(report)
         self.lbl_discovery.setText(summary if not report.warning else f"{summary}. {report.warning}")
         self.lbl_eta.setText("ETA: complete")
@@ -1102,14 +1152,15 @@ class SiteCrawlWindow(QtWidgets.QWidget):
         # "Are there results" comes from the report's summary counts (H2), so it
         # holds whether the report is store-backed or carries inline results.
         has_results = bool(self._latest_report and self._latest_report.has_rows)
-        self.btn_export.setEnabled(False if running else has_results)
-        self.btn_html_report.setEnabled(False if running else has_results)
-        self.btn_export_ai.setEnabled(False if running else has_results)
-        self.btn_llms_txt.setEnabled(False if running else has_results)
-        self.btn_diff.setEnabled(False if running else (has_results and self._previous_report is not None))
-        self.btn_redirect_map.setEnabled(False if running else (has_results and self._previous_report is not None))
-        self.btn_graph.setEnabled(False if running else (has_results and bool(self._crawl_store_path)))
-        self.btn_cluster_map.setEnabled(False if running else (has_results and bool(self._crawl_store_path)))
+        self.act_export.setEnabled(False if running else has_results)
+        self.act_html_report.setEnabled(False if running else has_results)
+        self.act_export_ai.setEnabled(False if running else has_results)
+        self.act_llms_txt.setEnabled(False if running else has_results)
+        self.act_sitemap.setEnabled(False if running else has_results)
+        self.act_diff.setEnabled(False if running else (has_results and self._previous_report is not None))
+        self.act_redirect_map.setEnabled(False if running else (has_results and self._previous_report is not None))
+        self.act_graph.setEnabled(False if running else (has_results and bool(self._crawl_store_path)))
+        self.act_cluster_map.setEnabled(False if running else (has_results and bool(self._crawl_store_path)))
         self.btn_new_crawl.setEnabled(not running)
         if running:
             self._eta_timer.start()
@@ -1152,11 +1203,12 @@ class SiteCrawlWindow(QtWidgets.QWidget):
     def _focus_recap_issue(self, issue: AuditIssue) -> None:
         if not issue.url:
             return
-        if self.status_filter.currentText() != "All":
-            self.status_filter.setCurrentText("All")
-        if self.indexability_filter.currentText() != "All":
-            self.indexability_filter.setCurrentText("All")
+        if self.status_filter.currentText() != _ANY_STATUS:
+            self.status_filter.setCurrentText(_ANY_STATUS)
+        if self.indexability_filter.currentText() != _ANY_VERDICT:
+            self.indexability_filter.setCurrentText(_ANY_VERDICT)
         self.search_edit.setText(issue.url)
+        self.results_tabs.setCurrentWidget(self._pages_tab)
         self._select_result_url(issue.url)
 
     def _select_result_url(self, url: str) -> None:
@@ -1491,81 +1543,62 @@ class SiteCrawlWindow(QtWidgets.QWidget):
             return None
 
     def _export_excel(self) -> None:
-        if not self._latest_report:
+        target = self._ask_export_path("Export site crawl", "silentfrog_site_crawl.xlsx", "Excel files (*.xlsx)")
+        if target is None:
             return
-        file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self,
-            "Export site crawl",
-            str(Path.home() / "silentfrog_site_crawl.xlsx"),
-            "Excel files (*.xlsx)",
-        )
-        if not file_path:
-            return
-        target = Path(file_path if file_path.lower().endswith(".xlsx") else f"{file_path}.xlsx")
-        export_site_crawl_report(self._latest_report, target)
-        QtWidgets.QMessageBox.information(self, "Export completed", "Site crawl report exported successfully.")
+        with _busy_cursor():
+            export_site_crawl_report(self._latest_report, target)
+        self._export_done("Site crawl report exported successfully.")
 
     def _export_html_report(self) -> None:
-        if not self._latest_report or not self._latest_report.has_rows:
+        target = self._ask_export_path("Export HTML report", "silentfrog_report.html", "HTML files (*.html)")
+        if target is None:
             return
-        file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self,
-            "Export HTML report",
-            str(Path.home() / "silentfrog_report.html"),
-            "HTML files (*.html)",
-        )
-        if not file_path:
-            return
-        target = Path(file_path if file_path.lower().endswith(".html") else f"{file_path}.html")
-        # This streams the whole crawl (H1/H2), same cost class as the link
-        # graph / topic map builds, so it gets the same busy-cursor pattern.
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
-        try:
+        with _busy_cursor():
             export_site_crawl_html(self._latest_report, target)
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
-        QtWidgets.QMessageBox.information(self, "Export completed", "HTML report exported successfully.")
+        self._export_done("HTML report exported successfully.")
 
     def _export_llms_txt(self) -> None:
-        if not self._latest_report or not self._latest_report.has_rows:
+        target = self._ask_export_path("Generate llms.txt", "llms.txt", "Text files (*.txt)")
+        if target is None:
             return
-        file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self,
-            "Generate llms.txt",
-            str(Path.home() / "llms.txt"),
-            "Text files (*.txt)",
-        )
-        if not file_path:
-            return
-        target = Path(file_path if file_path.lower().endswith(".txt") else f"{file_path}.txt")
-        # Same cost class as the HTML report / AI export: streams the whole
-        # crawl once (H1/H2), so it gets the same busy-cursor pattern.
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
-        try:
+        with _busy_cursor():
             export_llms_txt(self._latest_report, target)
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
-        QtWidgets.QMessageBox.information(self, "Export completed", "llms.txt generated successfully.")
+        self._export_done("llms.txt generated successfully.")
+
+    def _export_sitemap(self) -> None:
+        target = self._ask_export_path("Generate sitemap.xml", "sitemap.xml", "XML files (*.xml)")
+        if target is None:
+            return
+        with _busy_cursor():
+            written = export_sitemap_xml(self._latest_report, target)
+        if not written:
+            self._export_done("No file written: this crawl found no indexable page.")
+            return
+        names = ", ".join(path.name for path in written)
+        self._export_done(f"Wrote {names}. It lists only pages reached by this crawl. {self._latest_report.warning}")
 
     def _export_ai(self) -> None:
+        target = self._ask_export_path("Export for AI analysis", "silentfrog_audit_for_ai.md", "Markdown (*.md)")
+        if target is None:
+            return
+        with _busy_cursor():
+            export = export_crawl_for_llm(list(stream_report_results(self._latest_report)), mode="full")
+            written = write_llm_export(export, target.with_suffix(""), fmt="both")
+        names = ", ".join(path.name for path in written)
+        self._export_done(f"Wrote {names}. Paste the .md into Claude / ChatGPT / Gemini for a prioritised fix list.")
+
+    def _ask_export_path(self, title: str, default_name: str, file_filter: str) -> Path | None:
         if not self._latest_report or not self._latest_report.has_rows:
-            return
-        file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self,
-            "Export for AI analysis",
-            str(Path.home() / "silentfrog_audit_for_ai.md"),
-            "Markdown (*.md)",
-        )
-        if not file_path:
-            return
-        export = export_crawl_for_llm(list(stream_report_results(self._latest_report)), mode="full")
-        written = write_llm_export(export, Path(file_path).with_suffix(""), fmt="both")
-        names = ", ".join(p.name for p in written)
-        QtWidgets.QMessageBox.information(
-            self,
-            "Export completed",
-            f"Wrote {names}. Paste the .md into Claude / ChatGPT / Gemini for a prioritised fix list.",
-        )
+            return None
+        chosen, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, str(Path.home() / default_name), file_filter)
+        if not chosen:
+            return None
+        suffix = Path(default_name).suffix
+        return Path(chosen if chosen.lower().endswith(suffix) else f"{chosen}{suffix}")
+
+    def _export_done(self, message: str) -> None:
+        QtWidgets.QMessageBox.information(self, "Export completed", message.strip())
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         if self._active_cancel:
@@ -1777,6 +1810,29 @@ class SiteCrawlDetailDialog(QtWidgets.QDialog):
 __all__ = ["SiteCrawlWindow", "SiteCrawlTableModel", "SiteCrawlFilterProxy"]
 
 
+def _menu_button(label: str, menu: QtWidgets.QMenu) -> QtWidgets.QPushButton:
+    button = QtWidgets.QPushButton(label)
+    button.setMenu(menu)
+    return button
+
+
+def _add_action(menu: QtWidgets.QMenu, label: str, tooltip: str) -> QtGui.QAction:
+    menu.setToolTipsVisible(True)
+    action = menu.addAction(label)
+    action.setToolTip(tooltip)
+    return action
+
+
+@contextmanager
+def _busy_cursor() -> Iterator[None]:
+    """Exports stream the whole crawl from disk on the UI thread."""
+    QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        QtWidgets.QApplication.restoreOverrideCursor()
+
+
 def _graph_caption(graph: Any, total: int) -> QtWidgets.QLabel:
     extra = f" (showing the top {graph.node_count} of {total} by links)" if graph.sampled else ""
     return QtWidgets.QLabel(f"{graph.node_count} nodes{extra} · {len(graph.orphans)} orphan page(s)")
@@ -1952,19 +2008,19 @@ def _format_duration(seconds: int) -> str:
     return f"{hours}h {remaining_minutes:02d}m"
 
 
-def _site_crawl_table_widths() -> dict[int, int]:
-    return {
-        0: 360,
-        1: 72,
-        2: 150,
-        3: 260,
-        4: 95,
-        5: 95,
-        6: 90,
-        7: 80,
-        8: 90,
-        9: 90,
-        10: 80,
-        11: 85,
-        12: 300,
-    }
+_TABLE_COLUMN_WIDTHS = {
+    "URL": 360,
+    "Status": 80,
+    "Indexability": 150,
+    "GEO": 65,
+    "Title": 260,
+    "Meta desc": 105,
+    "Canonical": 105,
+    "H1": 95,
+    "Words": 80,
+    "Img issues": 110,
+    "Link issues": 110,
+    "Schema": 85,
+    "Hreflang": 90,
+    "Issues": 300,
+}

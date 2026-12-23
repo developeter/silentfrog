@@ -124,7 +124,7 @@ def test_gui_diff_button_disabled_without_previous(qtbot) -> None:
 
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
-    assert win.btn_diff.isEnabled() is False  # no previous crawl yet
+    assert win.act_diff.isEnabled() is False  # no previous crawl yet
 
 
 def test_gui_diff_dialog_opens_with_both_reports(qtbot, monkeypatch) -> None:

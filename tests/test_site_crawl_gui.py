@@ -86,7 +86,7 @@ def test_site_crawl_window_defaults(qtbot) -> None:
     assert win.windowTitle() == "Silentfrog - Site Crawl"
     assert win.limit_spin.value() == DEFAULT_SITE_CRAWL_LIMIT
     assert win._crawl_options.gentle_mode is True
-    assert win.btn_export.isEnabled() is False
+    assert win.act_export.isEnabled() is False
     assert win.btn_stop.isEnabled() is False
     assert win.btn_stop.isHidden() is True
     assert win.stack.currentWidget() is win.setup_page
@@ -94,8 +94,8 @@ def test_site_crawl_window_defaults(qtbot) -> None:
     assert win.btn_start.toolTip()
     assert win.btn_history_setup.text() == "View past scans"
     assert win.btn_history.text() == "View past scans"
-    assert win.btn_redirect_map.text() == "Map redirects"
-    assert win.btn_redirect_map.isEnabled() is False
+    assert win.act_redirect_map.text() == "Map redirects"
+    assert win.act_redirect_map.isEnabled() is False
     assert win.progress.minimumHeight() >= 32
     assert win.lbl_eta.text() == "ETA: -"
     assert win.recap_widget.health_text().startswith("<b>Ready</b>")
@@ -170,7 +170,7 @@ def test_start_crawl_button_populates_rows(monkeypatch, qtbot, tmp_path: Path) -
 
     assert win.model.rowCount() == 1
     assert win.stack.currentWidget() is win.results_page
-    assert win.btn_export.isEnabled() is True
+    assert win.act_export.isEnabled() is True
     assert win.btn_stop.isHidden() is True
     assert win.lbl_eta.text() == "ETA: complete"
     assert win.progress.value() == 100
@@ -221,8 +221,8 @@ def test_second_button_driven_crawl_retains_previous_report(monkeypatch, qtbot, 
 
     assert win._latest_report is report2
     assert win._previous_report is report1
-    assert win.btn_diff.isEnabled() is True
-    assert win.btn_redirect_map.isEnabled() is True
+    assert win.act_diff.isEnabled() is True
+    assert win.act_redirect_map.isEnabled() is True
 
 
 def test_site_crawl_stop_button_only_visible_while_running(qtbot) -> None:
@@ -317,7 +317,7 @@ def test_site_crawl_recap_issue_activation_resets_active_status_filter(qtbot, tm
     item = win.recap_widget.action_list.item(0)
     win.recap_widget.action_list.itemActivated.emit(item)
 
-    assert win.status_filter.currentText() == "All"
+    assert win.status_filter.currentText() == "All statuses"
     assert win.table.selectionModel().hasSelection()
 
 
@@ -580,7 +580,7 @@ def test_stored_model_filters_and_sorts_via_sql(qtbot, tmp_path: Path) -> None:
     assert model.rowCount() == 1
     assert model.index(0, 0).data() == "https://e.com/b"
 
-    win.status_filter.setCurrentText("All")
+    win.status_filter.setCurrentText("All statuses")
     assert model.rowCount() == 3
     win.search_edit.setText("e.com/c")
     assert model.rowCount() == 1
@@ -795,7 +795,7 @@ def test_status_filter_reflects_statuses_present_in_report(qtbot, tmp_path: Path
     win._handle_report(report)
 
     items = [win.status_filter.itemText(i) for i in range(win.status_filter.count())]
-    assert items[0] == "All"
+    assert items[0] == "All statuses"
     assert set(items[1:]) == {"200", "error"}
     assert "404" not in items  # never crawled, so never offered
 
@@ -807,7 +807,7 @@ def test_status_filter_gains_live_statuses_before_any_report_lands(qtbot) -> Non
     # screen by. Each progress row must contribute its own unseen status.
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
-    win.status_filter.setCurrentText("All")
+    win.status_filter.setCurrentText("All statuses")
     assert win._latest_report is None
 
     for url, status in (("https://example.com/a", "418"), ("https://example.com/b", "503")):
@@ -815,11 +815,11 @@ def test_status_filter_gains_live_statuses_before_any_report_lands(qtbot) -> Non
         win._handle_progress({"event": "row", "completed": 1, "result": result})
 
     items = [win.status_filter.itemText(i) for i in range(win.status_filter.count())]
-    assert items[0] == "All"  # "All" stays first
+    assert items[0] == "All statuses"  # "All statuses" stays first
     assert "418" in items
     assert "503" in items
     assert len(items) == len(set(items))  # no duplicates
-    assert win.status_filter.currentText() == "All"  # selection untouched
+    assert win.status_filter.currentText() == "All statuses"  # selection untouched
     assert win._latest_report is None  # still mid-crawl: no report has landed
 
     # A repeat of an already-listed status must not append a second entry.
@@ -841,12 +841,12 @@ def test_status_filter_drops_the_previous_runs_statuses_on_a_zero_row_run(qtbot,
     qtbot.addWidget(win)
     win._history_store = CrawlHistoryStore(tmp_path)
     win._handle_report(SiteCrawlReport.from_results([crawled], discovered_count=1))
-    assert [win.status_filter.itemText(i) for i in range(win.status_filter.count())] == ["All", "200"]
+    assert [win.status_filter.itemText(i) for i in range(win.status_filter.count())] == ["All statuses", "200"]
 
     win._handle_report(SiteCrawlReport.from_results([], discovered_count=0))
 
-    assert [win.status_filter.itemText(i) for i in range(win.status_filter.count())] == ["All"]
-    assert win.status_filter.currentText() == "All"
+    assert [win.status_filter.itemText(i) for i in range(win.status_filter.count())] == ["All statuses"]
+    assert win.status_filter.currentText() == "All statuses"
 
 
 def test_status_filter_populates_the_same_way_for_a_stored_run(qtbot, tmp_path: Path) -> None:
@@ -873,7 +873,7 @@ def test_status_filter_populates_the_same_way_for_a_stored_run(qtbot, tmp_path: 
     win._open_stored_run(history_run)
 
     items = [win.status_filter.itemText(i) for i in range(win.status_filter.count())]
-    assert items == ["All", "404"]
+    assert items == ["All statuses", "404"]
 
 
 def test_open_stored_run_binds_paged_model_and_detail_payload(qtbot, tmp_path: Path) -> None:
@@ -1010,8 +1010,8 @@ def test_export_site_crawl_button_uses_bulk_export(monkeypatch, qtbot, tmp_path:
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
     win._latest_report = report
-    win.btn_export.setEnabled(True)
-    qtbot.mouseClick(win.btn_export, QtCore.Qt.MouseButton.LeftButton)
+    win.act_export.setEnabled(True)
+    win.act_export.trigger()
 
     # The bulk exporter derives its run-bound repository from the report's
     # CrawlRunRef itself (H2), so the button just hands it the report + path.
@@ -1027,7 +1027,7 @@ def test_export_tooltips_disclose_filters_are_not_applied(qtbot) -> None:
     # tooltip says so, so each export button's tooltip must disclose it.
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
-    for btn in (win.btn_export, win.btn_html_report, win.btn_export_ai, win.btn_llms_txt):
+    for btn in (win.act_export, win.act_html_report, win.act_export_ai, win.act_llms_txt):
         tip = btn.toolTip().lower()
         assert "filter" in tip, f"{btn.text()} tooltip does not disclose filter/export mismatch"
 
@@ -1035,8 +1035,8 @@ def test_export_tooltips_disclose_filters_are_not_applied(qtbot) -> None:
 def test_html_report_button_present_and_disabled(qtbot) -> None:
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
-    assert win.btn_html_report.text() == "Export HTML report"
-    assert win.btn_html_report.isEnabled() is False  # nothing crawled yet
+    assert win.act_html_report.text() == "Export HTML report"
+    assert win.act_html_report.isEnabled() is False  # nothing crawled yet
 
 
 def test_export_html_report_button_uses_export_site_crawl_html(monkeypatch, qtbot, tmp_path: Path) -> None:
@@ -1055,8 +1055,8 @@ def test_export_html_report_button_uses_export_site_crawl_html(monkeypatch, qtbo
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
     win._latest_report = report
-    win.btn_html_report.setEnabled(True)
-    qtbot.mouseClick(win.btn_html_report, QtCore.Qt.MouseButton.LeftButton)
+    win.act_html_report.setEnabled(True)
+    win.act_html_report.trigger()
 
     assert called["report"] is report
     assert called["path"] == target
@@ -1077,8 +1077,8 @@ def test_export_html_report_button_writes_real_self_contained_file(monkeypatch, 
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
     win._latest_report = report
-    win.btn_html_report.setEnabled(True)
-    qtbot.mouseClick(win.btn_html_report, QtCore.Qt.MouseButton.LeftButton)
+    win.act_html_report.setEnabled(True)
+    win.act_html_report.trigger()
 
     written = tmp_path / "silentfrog_report.html"
     assert written.exists()
@@ -1344,14 +1344,14 @@ def test_redirect_map_button_gated_like_diff_button(qtbot) -> None:
     win._latest_report = SiteCrawlReport.from_results([result], discovered_count=1)
 
     win._set_running(False)
-    assert win.btn_redirect_map.isEnabled() is False  # no previous report yet
+    assert win.act_redirect_map.isEnabled() is False  # no previous report yet
 
     win._previous_report = win._latest_report
     win._set_running(False)
-    assert win.btn_redirect_map.isEnabled() is True
+    assert win.act_redirect_map.isEnabled() is True
 
     win._set_running(True)
-    assert win.btn_redirect_map.isEnabled() is False  # disabled while running
+    assert win.act_redirect_map.isEnabled() is False  # disabled while running
 
 
 def test_show_redirect_map_assembles_caption_and_suggestion_row(qtbot) -> None:

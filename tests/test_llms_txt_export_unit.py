@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from qtpy import QtCore, QtWidgets
+from qtpy import QtWidgets
 
 from silentfrog import cli
 from silentfrog.crawl_run_repository import CrawlRunRef, stream_report_results
@@ -261,8 +261,8 @@ def test_export_llms_txt_store_backed_matches_in_memory(monkeypatch, tmp_path: P
 def test_llms_txt_button_present_and_disabled(qtbot) -> None:
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
-    assert win.btn_llms_txt.text() == "Generate llms.txt"
-    assert win.btn_llms_txt.isEnabled() is False  # nothing crawled yet
+    assert win.act_llms_txt.text() == "Generate llms.txt"
+    assert win.act_llms_txt.isEnabled() is False  # nothing crawled yet
 
 
 def test_llms_txt_button_uses_export_llms_txt(monkeypatch, qtbot, tmp_path: Path) -> None:
@@ -281,8 +281,8 @@ def test_llms_txt_button_uses_export_llms_txt(monkeypatch, qtbot, tmp_path: Path
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
     win._latest_report = report
-    win.btn_llms_txt.setEnabled(True)
-    qtbot.mouseClick(win.btn_llms_txt, QtCore.Qt.MouseButton.LeftButton)
+    win.act_llms_txt.setEnabled(True)
+    win.act_llms_txt.trigger()
 
     assert called["report"] is report
     assert called["path"] == target
@@ -299,8 +299,8 @@ def test_llms_txt_button_enforces_txt_suffix_and_writes_real_file(monkeypatch, q
     win = SiteCrawlWindow()
     qtbot.addWidget(win)
     win._latest_report = report
-    win.btn_llms_txt.setEnabled(True)
-    qtbot.mouseClick(win.btn_llms_txt, QtCore.Qt.MouseButton.LeftButton)
+    win.act_llms_txt.setEnabled(True)
+    win.act_llms_txt.trigger()
 
     written = tmp_path / "my_llms.txt"
     assert written.exists()

@@ -20,6 +20,7 @@ from .crawl_prefs import load_opt_in_options, save_opt_in_options
 from .crawl_types import CrawlPayload
 from .exporters import export_page_analysis, export_page_for_llm, write_llm_export
 from .settings_dialog import CrawlSettingsDialog
+from .site_crawl_types import with_default_scheme
 from .tab_buckets import RECAP_SOURCE_TABS, TabEntry, build_bucketed_tabs
 from .tabs import (
     AccessibilityTab,
@@ -191,7 +192,7 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         self.url_edit.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
         self.url_edit.setMaxVisibleItems(10)
         self.url_edit.setToolTip("Recent URLs")
-        self.url_edit.setMinimumHeight(30)
+        self.url_edit.setMinimumHeight(36)
         # Cap the combo's preferred width to ~40 chars so a single long
         # recent URL (or an oversized custom view) cannot blow the window
         # past the screen width. The widget still grows with the layout
@@ -462,10 +463,11 @@ class WebpageSeoWindow(QtWidgets.QWidget):
         super().changeEvent(event)
 
     def _start_analysis(self) -> None:
-        url = self.url_edit.currentText().strip()
+        url = with_default_scheme(self.url_edit.currentText())
         if not self._is_valid_url(url):
             QtWidgets.QMessageBox.warning(self, "Missing URL", "Enter a URL to analyze.")
             return
+        self.url_edit.setEditText(url)
         self._remember_url(url)
         self._prepare_for_analysis()
 

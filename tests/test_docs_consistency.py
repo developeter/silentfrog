@@ -161,7 +161,7 @@ def test_status_section_points_to_v2_hardening_docs() -> None:
     """
     gui_source = _GUI_PATH.read_text(encoding="utf-8")
     ships_v2_only_features = all(
-        name in gui_source for name in ("btn_llms_txt", "btn_redirect_map", "btn_graph", "btn_cluster_map")
+        name in gui_source for name in ("act_llms_txt", "act_redirect_map", "act_graph", "act_cluster_map")
     )
     assert ships_v2_only_features, (
         "This test only guards the Status line while the link graph, topic "

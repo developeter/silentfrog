@@ -48,6 +48,11 @@ def test_recap_source_map_targets_real_leaves() -> None:
         assert target in ALL_LEAVES
 
 
+def _shown(tabs: QtWidgets.QTabWidget, index: int) -> str:
+    """Tab title as painted: Qt draws "&&" as one ampersand and hides a single one."""
+    return tabs.tabText(index).replace("&&", "\0").replace("&", "").replace("\0", "&")
+
+
 def test_build_groups_into_overview_plus_five_buckets(qtbot) -> None:
     host = QtWidgets.QTabWidget()
     qtbot.addWidget(host)
@@ -65,7 +70,7 @@ def test_build_groups_into_overview_plus_five_buckets(qtbot) -> None:
         "AI/GEO",
     ]
     # every original leaf is reachable under exactly one inner bucket
-    leaves = [host.widget(i).tabText(j) for i in range(1, host.count()) for j in range(host.widget(i).count())]
+    leaves = [_shown(host.widget(i), j) for i in range(1, host.count()) for j in range(host.widget(i).count())]
     assert sorted(leaves) == sorted(ALL_LEAVES)
     assert bucketed.contains("Recap")
 
@@ -80,7 +85,7 @@ def test_focus_selects_bucket_and_subtab(qtbot) -> None:
         assert bucketed.focus(label) is True
         inner = host.currentWidget()
         assert isinstance(inner, QtWidgets.QTabWidget)
-        assert inner.tabText(inner.currentIndex()) == label
+        assert _shown(inner, inner.currentIndex()) == label
 
     assert bucketed.focus("Recap") is True
     assert host.currentIndex() == 0
