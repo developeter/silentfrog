@@ -121,8 +121,8 @@ HIGH-risk ones were adversarially reviewed (Opus) before commit.
 
 **Operational notes:** the dev `.venv` doubles as Poetry's environment — update
 it with `install_silentfrog.bat` (never the `reinstall`/`--recreate-venv`
-scripts, they drop the dev tools). The app runs the site-packages copy: after
-source edits, `pip install --no-deps --upgrade .` with the app closed.
+scripts, they drop the dev tools). Since 2026-12-23 the dev install is
+editable: the app runs `src/`, so source edits only need an app restart.
 **Before tagging:** paste the Google client id/secret; user's manual checks
 (About 2.0.0, Settings, real Site Crawl, Gemini AI review, Google round-trip);
 then tag per `docs/RELEASING.md`.
@@ -379,13 +379,9 @@ grows.
 - Tests: `poetry run pytest -q` · GUI smoke render:
   `poetry run python tools/smoke_render_tabs.py tmp_smoke_render`.
 - Launch: `poetry run silentfrog`.
-- **Non-editable install quirk:** `tests/conftest.py` prepends `src/`, so tests
-  exercise the working tree — but the *app* runs the copy in
-  `.venv/Lib/site-packages/silentfrog`. After editing source **while the GUI is
-  open**, re-sync with
-  `cp -r src/silentfrog/* .venv/Lib/site-packages/silentfrog/` (a normal
-  `pip install --no-deps --upgrade .` rolls back while `silentfrog.exe` is locked).
-  With the app closed, a plain pip reinstall works.
+- **Editable dev install:** tests and the app both run `src/`; restart the app to
+  see an edit. Never copy sources into `.venv/Lib/site-packages/silentfrog`: a
+  copy there wins over `src/` (recovery steps in `CLAUDE.md`).
 
 ## Install / update (summary — full detail in docs/INSTALL.md, bootstrap/README.md, README §2/§6)
 

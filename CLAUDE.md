@@ -50,8 +50,10 @@ brand-mention tracking. Three audit surfaces: **single-page**, **Site Crawl**
   audit fixed (`docs/settings_reachability_audit.md`): opt-in checks persist
   via QSettings `crawl/opt_in`, active-checks labels, Tech & extraction tab,
   `AiVisibilityCheck.measured`, headers/cookies scoped to the audited origin.
-- **Dev venv = app venv.** `.venv` is both Poetry's environment and the
-  installed app: refresh with `install_silentfrog.bat` (NOT `reinstall`/
+- **The dev clone runs live code.** `.venv` holds an EDITABLE install, so the
+  app runs `src/` and an edit shows up on app restart. Never ask the user to
+  reinstall to see a change. Run `install_silentfrog.bat` only when
+  dependencies change; it keeps a git clone editable (NOT `reinstall`/
   `--recreate-venv`, which drop pytest/ruff/mypy).
 - **In-app auto-update does not work yet** — no key is pinned, so
   `Help → Check for Updates…` refuses closed by design until a maintainer
@@ -154,21 +156,13 @@ brand-mention tracking. Three audit surfaces: **single-page**, **Site Crawl**
   resume it via SendMessage asking for the report — it finishes reliably.
 - **The pre-push hook runs the full doctor** (several minutes) — that's the
   gate, not an auth hang. Allow ≥5 min; a 2-min Bash timeout will look stuck.
-- **Non-editable install quirk:** `tests/conftest.py` prepends `src/`, so
-  tests exercise the working tree, but the *app* runs the copy in
-  `.venv/Lib/site-packages/silentfrog`. After editing source while the GUI is
-  open, re-sync with `cp -r src/silentfrog/* .venv/.../silentfrog/` (a plain
-  pip reinstall rolls back while `silentfrog.exe` is locked). App closed → a
-  normal reinstall works.
-- **A plain `poetry install` breaks the canonical layout**: it reinstalls the
-  root project EDITABLE (a `silentfrog.pth` appears, appending `src` at the
-  TAIL of sys.path) and, combined with a stale copied-in site-packages
-  `silentfrog/` dir, made tests import the stale copy — full doctor failed
-  2/7 gates machine-wide (2026-07-30). Recover with `pip uninstall -y
-  silentfrog`, delete any leftover `site-packages/silentfrog/` dir, then
-  `pip install --no-deps .`. `tests/conftest.py` now forces `src` to
-  `sys.path[0]` so tests survive a stray editable install; prefer
-  `poetry install --no-root` + `pip install --no-deps .` going forward.
+- **Never copy sources into `.venv/Lib/site-packages/silentfrog`.** The
+  editable install is a `silentfrog.pth` that appends `src` at the TAIL of
+  sys.path, so a leftover copy there silently wins and the app and tools run
+  stale code (this failed the full doctor on 2026-07-30). Recover with the app
+  closed: `pip uninstall -y silentfrog`, delete any leftover
+  `site-packages/silentfrog/` dir, then `pip install --no-deps -e .`.
+  `tests/conftest.py` forces `src` to `sys.path[0]` either way.
 - **Git commits:** a PreToolUse hook denies a bare `git commit`. Supply
   `-m`/`-F`/`--amend`. For multi-line messages on Windows, write the message
   to a scratch file and use `git commit -F` — PowerShell here-strings into

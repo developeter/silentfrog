@@ -174,10 +174,9 @@ but layout code can still differ.
 
 - The git repo + sources are in the NESTED `silentfrog/` subdir of the
   workspace, not the workspace root.
-- Tests exercise `src/` (conftest prepends it) but the launched app runs
-  `.venv/Lib/site-packages/silentfrog`. GUI open → sync with
-  `cp -r src/silentfrog/* .venv/Lib/site-packages/silentfrog/`; GUI closed →
-  `pip install --no-deps --upgrade .` works.
+- Tests and the launched app both run `src/` (editable install): restart the app
+  to see an edit. Never copy sources into `.venv/Lib/site-packages/silentfrog`;
+  a copy there wins over `src/`.
 - Before pushing: `git config --local user.email` must be
   `developeter.apps@gmail.com` (repo-local `developeter` credential helper).
 - CRLF warnings on commit are noise (repo is LF; Git converts).

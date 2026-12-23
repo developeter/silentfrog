@@ -247,6 +247,10 @@ def install_plan(
     paths = installer_paths(root, system_name)
     if requirements is None:
         requirements = load_runtime_requirements(root / "pyproject.toml")
+    # A git clone is the developer's copy: installed editable, the app runs
+    # src/ directly and edits show up on restart. User installs have no .git
+    # (same rule as updater.read_local_revision) and get a normal copy.
+    source = ["--editable", "."] if (root / ".git").exists() else ["."]
     return [
         [interpreter, "-m", "venv", str(paths.venv_dir)],
         [str(paths.python), "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel", "poetry-core"],
@@ -265,7 +269,7 @@ def install_plan(
             "--only-binary=pyside6,qtpy,numpy,pandas,lxml,pillow,aiohttp",
             *requirements.pip_args,
         ],
-        [str(paths.python), "-m", "pip", "install", "--upgrade", "--no-deps", "--no-build-isolation", "."],
+        [str(paths.python), "-m", "pip", "install", "--upgrade", "--no-deps", "--no-build-isolation", *source],
         [
             str(paths.python),
             "-c",

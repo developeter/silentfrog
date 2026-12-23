@@ -142,6 +142,16 @@ def test_install_plan_targets_local_venv(tmp_path: Path) -> None:
     assert plan[3][-3:] == ["--no-deps", "--no-build-isolation", "."]
 
 
+def test_install_plan_keeps_a_git_clone_editable(tmp_path: Path) -> None:
+    """Regression: running the installer in the dev clone replaced the editable
+    install with a copy, so every source edit needed a reinstall to show up."""
+    (tmp_path / ".git").mkdir()
+
+    plan = install_plan(tmp_path, "python3", "Windows", requirements=RuntimeRequirements(pip_args=()))
+
+    assert plan[3][-4:] == ["--no-deps", "--no-build-isolation", "--editable", "."]
+
+
 def test_normalize_pep508_strips_pep621_parens() -> None:
     assert _normalize_pep508("pyside6 (>=6.8,<7.0)") == "pyside6>=6.8,<7.0"
     assert _normalize_pep508("httpx[http2] (>=0.28.1,<0.29.0)") == "httpx[http2]>=0.28.1,<0.29.0"

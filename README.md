@@ -189,6 +189,9 @@ with a summary of what was installed (extras, Chromium download result,
 Desktop launcher) or the failure to scroll back to. Set `SILENTFROG_NO_PAUSE=1`
 (or run under `CI`) to skip the final pause in automation.
 
+In a git clone the installer sets up an editable install: the app runs the code
+in `src/` directly, so a source edit shows up the next time you start it.
+
 For Intel Macs using Homebrew, install a supported interpreter with:
 
 ```bash
