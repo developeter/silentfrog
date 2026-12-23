@@ -202,7 +202,7 @@ ignore = [
 # Legacy enums kept as `class X(str, Enum)` instead of `StrEnum` — the
 # value semantics changed in 3.11 and migrating would require behaviour
 # verification against pickled state on disk.
-"src/silentfrog/audit_issues.py" = ["UP042"]
+"src/silentfrog/issue_model.py" = ["UP042"]
 "src/silentfrog/remote_sync.py" = ["UP042"]
 "src/silentfrog/updater.py" = ["UP042"]
 

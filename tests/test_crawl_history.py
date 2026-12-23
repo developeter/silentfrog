@@ -169,7 +169,7 @@ def test_build_history_run_extracts_site_scope_and_issue_counts() -> None:
     assert run.scope_key == "example.com"
     assert run.discovered_count == 1
     assert run.severity_count(IssueSeverity.CRITICAL) == 1
-    assert run.health_score() == 5
+    assert run.health_score() == 60  # one page, one critical issue
 
 
 def test_history_store_saves_and_loads_runs_by_scope(tmp_path: Path) -> None:

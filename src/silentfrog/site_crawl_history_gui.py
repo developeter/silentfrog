@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from itertools import groupby
 from pathlib import Path
 
 from qtpy import QtCore, QtWidgets
@@ -9,6 +11,7 @@ from .audit_issues import IssueSeverity
 from .charts import SeriesChart, make_series_chart
 from .crawl_history import CrawlHistoryRun, CrawlHistoryStore, diff_runs
 from .crawl_trends import CrawlTrend, IssueTrend, build_trend
+from .issue_titles import issue_title
 
 _HISTORY_HEADERS = ["Site", "Created", "URLs", "Critical", "Warnings", "Info", "Health", "Run ID"]
 _TRENDS_PLACEHOLDER = "Trends appear after two crawls of the same site."
@@ -98,7 +101,8 @@ class CrawlHistoryDialog(QtWidgets.QDialog):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setColumnWidth(0, 180)
         self.table.setColumnWidth(1, 175)
-        self.table.setColumnWidth(7, 260)
+        for column in range(2, 7):
+            self.table.setColumnWidth(column, 88)
         return self.table
 
     def _build_details(self) -> QtWidgets.QPlainTextEdit:
@@ -119,7 +123,7 @@ class CrawlHistoryDialog(QtWidgets.QDialog):
         self._trend_content = QtWidgets.QWidget()
         content_row = QtWidgets.QHBoxLayout(self._trend_content)
         content_row.setContentsMargins(0, 0, 0, 0)
-        self._trend_chart = make_series_chart("Health score")
+        self._trend_chart = make_series_chart("Health score (0-100)")
         self.trend_issues = QtWidgets.QPlainTextEdit()
         self.trend_issues.setReadOnly(True)
         content_row.addWidget(self._trend_chart, 1)
@@ -239,12 +243,12 @@ class CrawlHistoryDialog(QtWidgets.QDialog):
 def _run_cells(run: CrawlHistoryRun) -> list[object]:
     return [
         run.scope_key,
-        run.created_at,
+        _local_time(run.created_at),
         run.discovered_count,
         run.severity_count(IssueSeverity.CRITICAL),
         run.severity_count(IssueSeverity.WARNING),
         run.severity_count(IssueSeverity.INFO),
-        run.health_score(),
+        str(run.health_score()),
         run.run_id,
     ]
 
@@ -259,10 +263,10 @@ def _run_summary(run: CrawlHistoryRun) -> str:
         [
             f"Site: {run.scope_key}",
             f"Run ID: {run.run_id}",
-            f"Created: {run.created_at}",
+            f"Created: {_local_time(run.created_at)}",
             f"URLs: {run.discovered_count} discovered, {run.crawled_count} crawled, {run.failed_count} failed, {run.skipped_count} skipped",
             f"Issues: {run.severity_count(IssueSeverity.CRITICAL)} critical, {run.severity_count(IssueSeverity.WARNING)} warnings, {run.severity_count(IssueSeverity.INFO)} info",
-            f"Health score: {run.health_score()} (lower is better)",
+            f"Health score: {run.health_score()} / 100",
         ]
     )
 
@@ -273,7 +277,7 @@ def _diff_summary(run: CrawlHistoryRun, previous: CrawlHistoryRun | None) -> str
     diff = diff_runs(previous, run)
     return "\n".join(
         [
-            f"Diff from previous run ({previous.created_at}):",
+            f"Diff from previous run ({_local_time(previous.created_at)}):",
             f"- {len(diff.new_issues)} new issues",
             f"- {len(diff.fixed_issues)} fixed issues",
             f"- {len(diff.worsened_issues)} worsened issues",
@@ -288,20 +292,29 @@ def _top_issues(run: CrawlHistoryRun) -> str:
         return "Top issues: none recorded."
     lines = ["Top issues:"]
     lines.extend(
-        f"- {issue.severity.value}: {issue.issue_id} | {issue.url or run.scope_key}" for issue in run.issues[:10]
+        f"- {issue.severity.value}: {issue_title(issue.issue_id, issue.reason)} | {issue.url or run.scope_key}"
+        for issue in run.issues[:10]
     )
     return "\n".join(lines)
 
 
 def _render_trend(trend: CrawlTrend, chart: SeriesChart, issues_panel: QtWidgets.QPlainTextEdit) -> None:
-    chart.set_series(
-        [_short_date(point.created_at) for point in trend.points], [point.health_score for point in trend.points]
-    )
+    labels = _trend_labels([_local_time(point.created_at) for point in trend.points])
+    chart.set_series(labels, [point.health_score for point in trend.points])
     issues_panel.setPlainText(_issue_trend_text(trend))
 
 
-def _short_date(created_at: str) -> str:
-    return created_at[:10] if len(created_at) >= 10 else created_at
+def _trend_labels(times: list[str]) -> list[str]:
+    """Days, or hours when every run is from the same day."""
+    days = [time[:10] for time in times]
+    return days if len(set(days)) > 1 else [time[11:] or time for time in times]
+
+
+def _local_time(created_at: str) -> str:
+    try:
+        return datetime.fromisoformat(created_at).astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return created_at
 
 
 def _issue_trend_text(trend: CrawlTrend) -> str:
@@ -313,9 +326,10 @@ def _issue_trend_text(trend: CrawlTrend) -> str:
 def _issue_trend_line(item: IssueTrend) -> str:
     # A bare signed delta, not an arrow: for issue counts more = worse, so
     # up/down glyphs would invert the reader's good/bad instinct.
-    chain = " → ".join(str(count) for count in item.counts)
+    steps = [str(count) for count, _repeats in groupby(item.counts)]
+    chain = " → ".join(steps) if len(steps) > 1 else f"{steps[0]}, unchanged"
     suffix = f" ({item.delta:+d})" if item.delta else ""
-    return f"{item.issue_id} ({item.severity.value}): {chain}{suffix}"
+    return f"{item.title} ({item.severity.value}): {chain}{suffix}"
 
 
 def _run_openable(run: CrawlHistoryRun | None) -> bool:
@@ -342,7 +356,7 @@ def _confirm_delete(parent: QtWidgets.QWidget, run: CrawlHistoryRun) -> bool:
     result = QtWidgets.QMessageBox.question(
         parent,
         "Delete saved crawl",
-        f"Delete the saved crawl for {run.scope_key} from {run.created_at}?\n\n{detail}",
+        f"Delete the saved crawl for {run.scope_key} from {_local_time(run.created_at)}?\n\n{detail}",
     )
     return result == QtWidgets.QMessageBox.StandardButton.Yes
 

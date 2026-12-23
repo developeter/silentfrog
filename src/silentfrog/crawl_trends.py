@@ -1,7 +1,7 @@
 """Health-score and per-issue trends across stored crawl history runs (v3 G2).
 
 Pure derivation: reads :class:`~silentfrog.crawl_history.CrawlHistoryRun`
-only, does no I/O, and imports no Qt. It reuses the existing lower-is-better
+only, does no I/O, and imports no Qt. It reuses the existing 0-100
 ``CrawlHistoryRun.health_score()`` and ``audit_issues.severity_rank`` — this
 module invents no new scoring formula. The §1.5 myth rule (absence is
 informational, never a penalty) is enforced upstream where issues are
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from .audit_issues import IssueSeverity, severity_rank
 from .crawl_history import CrawlHistoryRun
+from .issue_titles import issue_title
 
 _DEFAULT_MAX_RUNS = 12
 _DEFAULT_MAX_ISSUES = 8
@@ -27,7 +28,7 @@ class TrendPoint:
 
     run_id: str
     created_at: str
-    health_score: int
+    health_score: float
     critical: int
     warning: int
     info: int
@@ -38,6 +39,7 @@ class IssueTrend:
     """One issue_id's instance count across the run window, oldest->newest."""
 
     issue_id: str
+    title: str
     severity: IssueSeverity
     counts: tuple[int, ...]
     latest_count: int
@@ -61,7 +63,7 @@ def build_trend(
     ``runs`` is expected ascending by ``created_at`` (as returned by
     ``CrawlHistoryStore.load_runs``); the window keeps the tail. Per-issue
     severity is the worst severity seen for that issue_id in the window, and
-    ranking is (severity_rank, -latest_count, issue_id) so the most severe,
+    ranking follows the recap (severity, heuristics last, most frequent) so the most severe,
     most frequent regressions surface first.
     """
     window = list(runs[-max_runs:]) if max_runs > 0 else list(runs)
@@ -83,10 +85,20 @@ def _point_for_run(run: CrawlHistoryRun) -> TrendPoint:
 def _rank_issue_trends(window: list[CrawlHistoryRun], max_issues: int) -> tuple[IssueTrend, ...]:
     counts_by_issue = _counts_by_issue(window)
     severity_by_issue = _worst_severity_by_issue(window)
+    titles = {issue.issue_id: issue_title(issue.issue_id, issue.reason) for run in window for issue in run.issues}
     trends = [
-        _issue_trend(issue_id, severity_by_issue[issue_id], counts) for issue_id, counts in counts_by_issue.items()
+        _issue_trend(issue_id, titles[issue_id], severity_by_issue[issue_id], counts)
+        for issue_id, counts in counts_by_issue.items()
     ]
-    trends.sort(key=lambda item: (severity_rank(item.severity), -item.latest_count, item.issue_id))
+    # Same order as the recap: heuristics after the defects of their severity.
+    trends.sort(
+        key=lambda item: (
+            severity_rank(item.severity),
+            item.issue_id.startswith("ai_geo."),
+            -item.latest_count,
+            item.issue_id,
+        )
+    )
     return tuple(trends[:max_issues])
 
 
@@ -121,11 +133,13 @@ def _worse_of(current: IssueSeverity | None, candidate: IssueSeverity) -> IssueS
     return current
 
 
-def _issue_trend(issue_id: str, severity: IssueSeverity, counts: list[int]) -> IssueTrend:
+def _issue_trend(issue_id: str, title: str, severity: IssueSeverity, counts: list[int]) -> IssueTrend:
     latest = counts[-1] if counts else 0
     previous = counts[-2] if len(counts) >= 2 else None
     delta = None if previous is None else latest - previous
-    return IssueTrend(issue_id=issue_id, severity=severity, counts=tuple(counts), latest_count=latest, delta=delta)
+    return IssueTrend(
+        issue_id=issue_id, title=title, severity=severity, counts=tuple(counts), latest_count=latest, delta=delta
+    )
 
 
 __all__ = ["CrawlTrend", "IssueTrend", "TrendPoint", "build_trend"]

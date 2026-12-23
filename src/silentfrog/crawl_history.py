@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .audit_issues import AuditIssue, IssueCategory, IssueSeverity, issues_for_site_report, severity_rank
+from .issue_model import health_score
 from .site_crawl_types import SiteCrawlReport
 
 _DATA_DIR_ENV = "SILENTFROG_DATA_DIR"
@@ -133,13 +134,8 @@ class CrawlHistoryRun:
     def severity_count(self, severity: IssueSeverity) -> int:
         return sum(1 for issue in self.issues if issue.severity == severity)
 
-    def health_score(self) -> int:
-        weights = {
-            IssueSeverity.CRITICAL: 5,
-            IssueSeverity.WARNING: 2,
-            IssueSeverity.INFO: 1,
-        }
-        return sum(weights[issue.severity] for issue in self.issues)
+    def health_score(self) -> float:
+        return health_score(self.issues, self.crawled_count)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -171,18 +167,18 @@ class CrawlHistoryDiff:
     fixed_issues: tuple[CrawlHistoryIssue, ...]
     recurring_issues: tuple[CrawlHistoryIssue, ...]
     worsened_issues: tuple[CrawlHistoryIssue, ...]
-    previous_health_score: int
-    current_health_score: int
+    previous_health_score: float
+    current_health_score: float
 
     @property
-    def health_delta(self) -> int:
-        return self.current_health_score - self.previous_health_score
+    def health_delta(self) -> float:
+        return round(self.current_health_score - self.previous_health_score, 1)
 
     @property
     def trend(self) -> str:
-        if self.health_delta < 0:
-            return "improved"
         if self.health_delta > 0:
+            return "improved"
+        if self.health_delta < 0:
             return "regressed"
         return "unchanged"
 
@@ -273,6 +269,11 @@ def save_report_and_diff(
     return current, diff_runs(previous, current) if previous else None
 
 
+def _health_text(diff: CrawlHistoryDiff) -> str:
+    change = f" ({_signed(diff.health_delta)})" if diff.health_delta else ""
+    return f"{diff.current_health_score} / 100{change}"
+
+
 def format_history_status(run: CrawlHistoryRun, diff: CrawlHistoryDiff | None) -> str:
     if diff is None:
         return f"History: saved first run for {run.scope_key}. Future crawls will show a diff."
@@ -282,7 +283,7 @@ def format_history_status(run: CrawlHistoryRun, diff: CrawlHistoryDiff | None) -
         f"{len(diff.fixed_issues)} fixed, "
         f"{len(diff.worsened_issues)} worsened, "
         f"{len(diff.recurring_issues)} recurring. "
-        f"Health {diff.trend} ({_signed(diff.health_delta)})."
+        f"Health {diff.trend}: {_health_text(diff)}."
     )
 
 
@@ -349,7 +350,7 @@ def _safe_filename(value: str) -> str:
     return "-".join(part for part in cleaned.split("-") if part) or "run"
 
 
-def _signed(value: int) -> str:
+def _signed(value: float) -> str:
     return f"+{value}" if value > 0 else str(value)
 
 

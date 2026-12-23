@@ -12,7 +12,7 @@ import pytest
 from qtpy import QtWidgets
 
 import silentfrog.charts as charts
-from silentfrog.charts import bin_scores, charts_available, make_distribution_chart, make_series_chart
+from silentfrog.charts import axis_ticks, bin_scores, charts_available, make_distribution_chart, make_series_chart
 
 
 def test_charts_available_matches_optional_import() -> None:
@@ -21,16 +21,27 @@ def test_charts_available_matches_optional_import() -> None:
 
 def test_bin_scores_buckets_into_fixed_bands() -> None:
     assert bin_scores([0, 10, 25, 60, 79, 80, 95, 100]) == {
-        "0-20": 2,
-        "20-40": 1,
-        "40-60": 0,
-        "60-80": 2,
+        "0-19": 2,
+        "20-39": 1,
+        "40-59": 0,
+        "60-79": 2,
         "80-100": 3,
     }
 
 
+def test_axis_ticks_show_a_repeated_day_once() -> None:
+    assert axis_ticks(["12-22", "12-23", "12-23", "12-23"]) == [(0, "12-22"), (1, "12-23")]
+    assert axis_ticks([]) == []
+
+
+def test_axis_ticks_thin_out_long_series_and_keep_both_ends() -> None:
+    ticks = axis_ticks([f"day {index}" for index in range(12)])
+    assert len(ticks) == 4
+    assert ticks[0] == (0, "day 0") and ticks[-1] == (11, "day 11")
+
+
 def test_bin_scores_empty_series_keeps_zeroed_bands() -> None:
-    assert bin_scores([]) == {"0-20": 0, "20-40": 0, "40-60": 0, "60-80": 0, "80-100": 0}
+    assert bin_scores([]) == {"0-19": 0, "20-39": 0, "40-59": 0, "60-79": 0, "80-100": 0}
 
 
 def test_fallback_chart_shows_counts_when_pyqtgraph_absent(qtbot) -> None:

@@ -128,10 +128,10 @@ def _counts_line(run: CrawlHistoryRun) -> str:
 def _hint_lines(hints: list[Hint]) -> list[str]:
     if not hints:
         return ["- No notable hints."]
-    return [f"- {hint.headline()}" for hint in hints]
+    return [f"- [{hint.severity.value.upper()}] {hint.headline()}" for hint in hints]
 
 
-def _signed(value: int) -> str:
+def _signed(value: float) -> str:
     return f"+{value}" if value > 0 else str(value)
 
 
@@ -142,7 +142,7 @@ def _first_run_markdown(run: CrawlHistoryRun, base_url: str, hints: list[Hint]) 
         f"History: saved first run for {run.scope_key}. Future crawls will show a diff.",
         "",
         f"- {_counts_line(run)}",
-        f"- Health score: {run.health_score()} (lower is better)",
+        f"- Health score: {run.health_score()} / 100",
         "",
         "## Top hints",
         *_hint_lines(hints),
@@ -157,7 +157,7 @@ def _diff_markdown(run: CrawlHistoryRun, diff: CrawlHistoryDiff, base_url: str, 
         format_history_status(run, diff),
         "",
         f"- {_counts_line(run)}",
-        f"- Health score: {diff.current_health_score} (previous {diff.previous_health_score}, "
+        f"- Health score: {diff.current_health_score} / 100 (previous {diff.previous_health_score}, "
         f"{_signed(diff.health_delta)}) — {diff.trend}",
         "",
         "## Top hints (new + worsened)",

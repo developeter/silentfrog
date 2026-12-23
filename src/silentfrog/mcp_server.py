@@ -303,7 +303,7 @@ _GET_CRAWL_SUMMARY_SCHEMA = {
 def _hint_lines(hints: list[Hint]) -> list[str]:
     if not hints:
         return ["_No hints — clean crawl._"]
-    return [f"- {hint.headline()}" for hint in hints]
+    return [f"- [{hint.severity.value.upper()}] {hint.headline()}" for hint in hints]
 
 
 def _trend_lines(points: tuple[TrendPoint, ...]) -> list[str]:
@@ -317,6 +317,7 @@ def _hint_dict(hint: Hint) -> dict[str, Any]:
         "issue_id": hint.issue_id,
         "severity": hint.severity.value,
         "headline": hint.headline(),
+        "detail": hint.detail,
         "affected_urls": hint.affected_urls,
         "recommendation": hint.recommendation,
     }
@@ -332,7 +333,7 @@ def _summary_markdown(run: CrawlHistoryRun, hints: list[Hint], trend: CrawlTrend
         f"- Run: {run.run_id} ({run.created_at})",
         f"- Crawled: {run.crawled_count}  Critical: {run.severity_count(IssueSeverity.CRITICAL)}  "
         f"Warning: {run.severity_count(IssueSeverity.WARNING)}  Info: {run.severity_count(IssueSeverity.INFO)}",
-        f"- Health score: {run.health_score()} (lower is better)",
+        f"- Health score: {run.health_score()} / 100",
         "",
         "### Top hints",
         *_hint_lines(hints),

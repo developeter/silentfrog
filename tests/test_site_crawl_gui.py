@@ -43,7 +43,11 @@ from silentfrog.site_crawl_types import (  # type: ignore[reportMissingImports]
 def _payload(url: str = "https://example.com/page", images: list[list[str]] | None = None) -> CrawlPayload:
     return CrawlPayload.from_raw(
         {
-            "meta": [["title", "Example Title", "13"], ["description", "Useful description text.", "24"]],
+            "meta": [
+                ["title", "Example Title", "13"],
+                ["description", "Useful description text.", "24"],
+                ["viewport", "width=device-width", "18"],
+            ],
             "headers": [["h1", "Example Title"]],
             "images": images or [],
             "links": [],
@@ -493,7 +497,7 @@ def test_site_crawl_results_charts_populate_from_report(qtbot) -> None:
         status_text = " ".join(lbl.text() for lbl in win._status_chart.findChildren(QtWidgets.QLabel))
         score_text = " ".join(lbl.text() for lbl in win._score_chart.findChildren(QtWidgets.QLabel))
         assert status_text and status_text != "No data yet."
-        assert "0-20" in score_text
+        assert "0-19" in score_text
 
 
 def test_site_crawl_detail_can_analyze_images(monkeypatch, qtbot) -> None:

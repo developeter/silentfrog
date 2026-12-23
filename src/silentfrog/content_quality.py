@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -142,6 +143,16 @@ def _heading_structure(h1_count: int, h2_h6_count: int, word_count: int) -> str:
     if word_count >= 300 and h2_h6_count == 0:
         return "No subheadings"
     return "Good"
+
+
+# Shorter pages (a loading shell, an empty listing) match by accident.
+_FINGERPRINT_MIN_WORDS = 50
+
+
+def _text_fingerprint(text: str, word_count: int) -> str:
+    if word_count < _FINGERPRINT_MIN_WORDS:
+        return ""
+    return hashlib.blake2b(_normalize_text(text).encode("utf-8"), digest_size=12).hexdigest()
 
 
 def _verdict(
@@ -351,6 +362,7 @@ def extract_content_quality(soup: BeautifulSoup) -> dict[str, object]:
         "verdict": verdict,
         # v3 G15: add-only key, absent on pre-G15 blobs — consumers use .get().
         "text_glitches": detect_text_glitches(paragraphs, raw_lang),
+        "text_fingerprint": _text_fingerprint(body_text, word_count),
     }
 
 

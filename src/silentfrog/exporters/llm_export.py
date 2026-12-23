@@ -855,13 +855,15 @@ def _crawl_summary_lines(results: Sequence[Any]) -> list[str]:
 
 
 def _hints_lines(results: Sequence[Any]) -> list[str]:
-    hints = sorted(build_hints(issues_for_results(results)), key=lambda h: -h.priority)
+    hints = build_hints(issues_for_results(results))
     total = len({r.url for r in results}) or 1
     lines = ["## Site-wide hints", ""]
     if not hints:
         return [*lines, "- None found.", ""]
     for hint in hints:
         lines.append(f"- **[{hint.severity.value.upper()}]** {hint.headline(total)} — {hint.recommendation}")
+        if hint.detail:
+            lines.append(f"  - Found: {hint.detail}")
         if hint.sample_urls:
             lines.append(f"  - Sample URLs: {_join(hint.sample_urls)}")
     lines.append("")
@@ -999,6 +1001,7 @@ def _hint_json(hint: Any) -> dict[str, Any]:
         "category": hint.category.value,
         "severity": hint.severity.value,
         "title": hint.title,
+        "detail": hint.detail,
         "recommendation": hint.recommendation,
         "affected_urls": hint.affected_urls,
         "sample_urls": list(hint.sample_urls),
